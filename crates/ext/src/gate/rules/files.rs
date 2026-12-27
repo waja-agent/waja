@@ -83,6 +83,16 @@ impl Source {
         }
     }
 
+    /// A file of the user that says nothing yet.
+    pub fn empty(kind: Kind, file: PathBuf) -> Source {
+        Source::new(kind, Some(file), true, &Anchors::default())
+    }
+
+    /// Whether there is anything to tell of it.
+    pub fn says_something(&self) -> bool {
+        !self.rules.is_empty() || !self.skipped.is_empty() || self.broken.is_some()
+    }
+
     /// How the user knows it.
     pub fn name(&self, app: &App) -> String {
         match &self.file {
@@ -331,7 +341,7 @@ impl Finder {
             }
             Err(why) => source.broken = Some(why),
         }
-        if !(source.rules.is_empty() && source.skipped.is_empty() && source.broken.is_none()) {
+        if source.says_something() {
             self.sources.push(source);
         }
     }

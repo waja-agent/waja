@@ -948,6 +948,11 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         let why = lang.no_rooms(&parts::honest(lang.text(why)));
         el().w_full().pb(8.0).child(parts::why(on, "note-rooms", &why, 10.0))
     });
+    let unread = s.shell.unread().map(|_| {
+        el().w_full()
+            .pb(8.0)
+            .child(parts::why(on, "note-settings", lang.unread_short(), 10.0))
+    });
     let scroll = col()
         .key("chats-view")
         .w_full()
@@ -967,6 +972,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         .grow(1.0)
         .min_h(0.0)
         .children(note)
+        .children(unread)
         .children(no_rooms)
         .child(scroll)
 }

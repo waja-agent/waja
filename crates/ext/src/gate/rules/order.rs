@@ -56,7 +56,7 @@ impl Ordered {
                 for (action, changed) in [("read", false), ("edit", true)] {
                     if self.rules.iter().any(|rule| about_files_alone(rule, action)) {
                         let named = command.named(changed);
-                        found.extend(named.files.iter().map(|file| self.of_file(file, action, true)));
+                        found.extend(named.files.iter().map(|file| self.of_file(&file.path, action, true)));
                         found.extend(named.whole.iter().map(|folder| self.of_folder(folder, action)));
                         if named.lost {
                             found.push(self.strictest(action, true));

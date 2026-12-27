@@ -178,6 +178,11 @@ impl Play<'_> {
                 what: Call::Query { what },
                 ..
             } if what == question => Some(*call),
+            Effect::Call {
+                call,
+                what: Call::Rules { .. },
+                ..
+            } if question == "permissions" => Some(*call),
             _ => None,
         });
         let result = told.map(str::to_string).map_err(str::to_string);

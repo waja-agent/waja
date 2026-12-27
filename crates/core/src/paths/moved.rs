@@ -9,9 +9,9 @@ use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 
-use waja_util::Result;
 use waja_util::fs::{create_private_dir, set_private};
 use waja_util::id::random_hex;
+use waja_util::{Error, Result};
 
 use super::{DIR, locked, same};
 use crate::App;
@@ -35,6 +35,9 @@ const ROOT: [&str; 9] = [
     "references",
     "extensions",
 ];
+/// Whoever keeps these files in a repository would have the keys and the chats of the home in it too, with the
+/// next `git add`.
+const REPOSITORY: [&str; 4] = [".git", ".hg", ".jj", ".svn"];
 /// What the home has for itself. In the old place such a name meant nothing, and in the home it would.
 const HOME: [&str; 17] = [
     "agents",
@@ -161,6 +164,13 @@ fn order(names: &mut [OsString]) {
 
 fn go(app: &App) -> Result<()> {
     let (old, home, link, aside) = (old(app), app.home(), config(app).join(LINK), free(app));
+    let mut names = names(&old)?;
+    if let Some(repository) = REPOSITORY.iter().find(|name| names.iter().any(|there| there == *name)) {
+        return Err(Error::Runtime(format!(
+            "there is a repository ({repository}), which would take in the keys and the chats of the home. \
+             To hear no more of this, keep the folder somewhere else and lay a link to it here"
+        )));
+    }
     lead_on(&old, 0)?;
     for secret in [".env", "config.json"].map(|name| old.join(name)) {
         // the folder may have kept others out, and the home need not
@@ -168,7 +178,6 @@ fn go(app: &App) -> Result<()> {
             set_private(&secret)?;
         }
     }
-    let mut names = names(&old)?;
     order(&mut names);
     create_private_dir(&aside)?;
     let mut moved = Moved::default();

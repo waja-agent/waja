@@ -26,6 +26,7 @@ use waja_desktop::path::program;
 use waja_desktop::process::{Processes, check};
 use waja_desktop::screen::{Place, Screen, frame};
 use waja_desktop::tray;
+use waja_protocol::PermissionMode;
 use waja_protocol::decode_from;
 use waja_protocol::keeper::KeeperSettings;
 
@@ -311,6 +312,7 @@ fn kept(folder: &str) -> Kept {
         },
         places: [("custom".to_string(), "https://old.example".to_string())].into(),
         window: Some([40.0, 60.5, 900.0, 600.0]),
+        unread: None,
     }
 }
 
@@ -448,6 +450,123 @@ fn broken_settings_are_defaults() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert_eq!(keep::read(&path, "/home/me/Waja"), defaults());
+}
+
+/// One comma too many, as anybody writes it once.
+const TYPO: &str = r#"{
+  "defaultMode": "default",
+  "permissions": {
+    "deny": ["Bash(rm *)", "Read(~/private/**)"],
+  }
+}"#;
+
+/// What stands in the file of the settings as an app that begins finds it, and moves its window.
+fn moves_a_window(path: &std::path::Path) -> Kept {
+    let mut kept = keep::open(path, "/test");
+    kept.window = Some([1., 2., 800., 600.]);
+    let _ = keep::write(path, &kept);
+    kept
+}
+
+#[test]
+fn settings_that_cannot_be_read_have_every_step_asked_and_are_not_lost() {
+    for text in [TYPO, "[]", "{", r#"{"permissions": ["Bash(rm *)"]}"#, "\u{feff}{}"] {
+        let folder = Folder::new();
+        let path = folder.file("settings.json");
+        std::fs::write(&path, text).unwrap();
+        let kept = moves_a_window(&path);
+        let (mode, aside) = (PermissionMode::Manual, "settings-unread.json");
+        assert_eq!(
+            (kept.settings.every, kept.settings.permissions.mode),
+            (true, mode),
+            "{text}"
+        );
+        assert_eq!(folder.read(aside), text);
+        let unread = kept.unread.unwrap();
+        assert!(unread.file.ends_with(aside) && !unread.stays, "{unread:?}");
+        // the next start still asks for every step, and still tells of it
+        let again = moves_a_window(&path);
+        assert_eq!(
+            (again.settings.every, again.settings.permissions.mode),
+            (true, mode),
+            "{text}"
+        );
+        assert_eq!(again.unread, Some(unread));
+        std::fs::remove_file(folder.file(aside)).unwrap();
+        assert_eq!(keep::open(&path, "/test").unread, None);
+        // another one does not take the place of the first
+        std::fs::write(folder.file(aside), "the first").unwrap();
+        std::fs::write(&path, text).unwrap();
+        assert!(
+            keep::open(&path, "/test")
+                .unread
+                .unwrap()
+                .file
+                .ends_with("settings-unread-2.json")
+        );
+        assert_eq!(folder.read(aside), "the first");
+    }
+}
+
+#[test]
+fn rules_that_are_not_understood_are_still_there_after_the_app_wrote() {
+    let odd = json!({"action": "shell", "resource": "rm *", "effect": "denny"});
+    for lists in [
+        json!({"deny": "Bash(rm *)"}),
+        json!({"ask": ["Bash(rm *)", 5]}),
+        json!({"rules": [odd]}),
+    ] {
+        let folder = Folder::new();
+        let path = folder.file("settings.json");
+        let text = json!({"defaultMode": "acceptEdits", "permissions": lists}).to_string();
+        std::fs::write(&path, &text).unwrap();
+        let kept = moves_a_window(&path);
+        assert_eq!(folder.read("settings-unread.json"), text);
+        // all else counts, and what cannot be read denies
+        let permissions = &kept.settings.permissions;
+        assert_eq!(
+            (kept.settings.every, permissions.mode),
+            (false, PermissionMode::AcceptEdits)
+        );
+        assert!(
+            permissions.deny.contains(&"*".into()) || !permissions.rules.is_empty(),
+            "{permissions:?}"
+        );
+        moves_a_window(&path);
+        assert!(!folder.file("settings-unread-2.json").exists(), "it is laid aside once");
+    }
+}
+
+#[test]
+fn settings_that_can_be_read_are_not_laid_aside() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    assert_eq!(keep::open(&path, "/home/me/Waja"), defaults(), "there is none yet");
+    let rule = json!({"action": "shell", "resource": "rm *", "effect": "deny"});
+    for text in [
+        String::new(),
+        " \n".into(),
+        r#"{"folder":7,"every":"yes","made":1}"#.into(),
+        json!({"permissions": {"ask": [], "deny": ["Bash(rm *)", "no rule at all"], "rules": [rule], "more": 1}})
+            .to_string(),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(keep::open(&path, "/test"), keep::read(&path, "/test"), "{text}");
+        assert_eq!(folder.read("settings.json"), text);
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn settings_that_can_neither_be_read_nor_copied_are_not_written_over() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    std::fs::create_dir(&path).unwrap();
+    let kept = moves_a_window(&path);
+    let unread = kept.unread.clone().unwrap();
+    assert!(kept.settings.every && unread.stays && unread.file.ends_with("settings.json"));
+    assert!(path.is_dir() && keep::write(&path, &kept).is_err());
+    assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
 }
 
 #[test]

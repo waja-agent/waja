@@ -55,6 +55,12 @@ impl Port for Demo {
     }
 
     fn call(&self, call: Call, _cwd: &str, done: Done) {
+        let call = match call {
+            Call::Rules { .. } => Call::Query {
+                what: "permissions".into(),
+            },
+            call => call,
+        };
         done(match call {
             Call::Query { what } => {
                 let kind = format!("{{\"{}\":", what.split(' ').next().unwrap_or_default());

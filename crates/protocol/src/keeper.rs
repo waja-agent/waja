@@ -62,8 +62,19 @@ impl Rights {
         Rights { every, permissions }
     }
 
-    /// Whether they let more happen unasked than the user allows by now.
+    /// Whether they let more happen unasked than the user allows by now, or do not know of something that is
+    /// denied or asked for by now.
     pub fn exceeds(&self, now: &Rights) -> bool {
+        let (had, wanted) = (&self.permissions, &now.permissions);
+        let more = |some: &[String], than: &[String]| some.iter().any(|one| !than.contains(one));
+        if more(&wanted.deny, &had.deny)
+            || more(&wanted.ask, &had.ask)
+            || more(&had.allow, &wanted.allow)
+            || more(&had.directories, &wanted.directories)
+            || had.rules != wanted.rules
+        {
+            return true;
+        }
         let of = |rights: &Rights| {
             let p = &rights.permissions;
             (

@@ -329,6 +329,7 @@ impl Processes {
                 let (cwd, when, text) = (&order.cwd, &order.when, &order.text);
                 Some(serde_json::json!({"cwd": cwd, "when": when, "text": text}).to_string())
             }
+            Call::Rules { sent } => Some(sent.json().to_string()),
             Call::SetApp { set, .. } => Some(set.value().to_string()),
             Call::CheckPackage { source } => Some(serde_json::json!({"source": source}).to_string()),
             Call::CheckUpdate { id } => Some(serde_json::json!({"id": id}).to_string()),
@@ -339,6 +340,10 @@ impl Processes {
         };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
             Call::Query { what } => (["query"].into_iter().chain(what.split_whitespace()).collect(), None),
+            Call::Rules { .. } => {
+                let sent = json.as_deref().unwrap_or("{}");
+                (vec!["query", "permissions", sent], None)
+            }
             Call::Provider { name, url } if url.is_empty() => (vec!["provider", name], None),
             Call::Provider { name, url } => (vec!["provider", name, url], None),
             Call::Model { id } => (vec!["model", id], None),

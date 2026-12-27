@@ -335,6 +335,7 @@ impl World {
             Effect::Call { call, what, .. } => {
                 let (chat, changes) = match &what {
                     Call::Query { what } => (what.strip_prefix("chat ").unwrap_or_default().to_string(), false),
+                    Call::Rules { .. } => (String::new(), false),
                     Call::Rename { chat, .. } | Call::Delete { chat } => (chat.clone(), true),
                     _ => (String::new(), true),
                 };

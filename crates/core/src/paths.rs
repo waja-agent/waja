@@ -71,10 +71,10 @@ pub fn is_home(app: &App, folder: &Path) -> bool {
     same(folder, app.home())
 }
 
-/// Whether a folder is a home of Waja: that of this one, or `~/.waja`, which is that of another one when
-/// `WAJA_HOME` names this. The settings and keys there are not those of a project.
+/// Whether a folder is a home of Waja: that of this one, `~/.waja`, or any other that was named by `WAJA_HOME`
+/// once, by the link that [`moved`] leaves there. The settings and keys there are not those of a project.
 pub fn is_a_home(app: &App, folder: &Path) -> bool {
-    is_home(app, folder) || same(folder, &app.user_home().join(DIR))
+    is_home(app, folder) || same(folder, &app.user_home().join(DIR)) || same(folder, &folder.join("config").join(DIR))
 }
 
 fn same(one: &Path, other: &Path) -> bool {

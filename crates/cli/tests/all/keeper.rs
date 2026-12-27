@@ -1574,3 +1574,34 @@ fn a_message_passes_within_ten_milliseconds() {
         took[199]
     );
 }
+
+/// As `a_chat_that_waits_for_its_round_gets_the_new_rights`: the mode is the same, and a denial is new.
+#[test]
+fn a_chat_that_waits_for_its_round_gets_a_new_denial() {
+    let home = Home::new(vec![runs("echo made > made")]);
+    let mut link = Link::with(&home, KEY, json!({"test": {"idle": SOON}}));
+    link.welcome();
+    let unasked = Permissions {
+        allow_all_commands: true,
+        ..everything()
+    };
+    sends(&home, "free", "every 30m", "go", 1000);
+    link.open_saved(&home, 1, "free", unasked.clone());
+    link.hear(1, is_session);
+    link.say(&ToKeeper::Close { number: 1 });
+    assert_eq!(link.next(), Some(FromKeeper::Gone { number: 1, said: None }));
+    sends(&home, "free", "every 30m", "go", 5);
+    link.say(&ToKeeper::Schedules {});
+    home.until("the keeper has it", Home::is_open);
+    link.say(&ToKeeper::Rights(Rights {
+        every: false,
+        permissions: Permissions {
+            deny: vec!["Bash(echo *)".into()],
+            ..unasked
+        },
+    }));
+    link.leave();
+    home.until("the round is over", |home| home.said("free").len() >= 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!home.machine.root().join("made").exists(), "{:?}", home.said("free"));
+}

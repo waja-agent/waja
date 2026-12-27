@@ -70,6 +70,15 @@ pub struct Settings {
     pub made: bool,
 }
 
+/// Settings that the program with the app could not read, or not all of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// Where they are now.
+    pub file: String,
+    /// Whether that is still the file of the settings. Nothing may be written there then.
+    pub stays: bool,
+}
+
 /// What becomes of the work when the user quits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Leave {
@@ -217,6 +226,7 @@ pub struct Shell {
     lasting: agents::Lasting,
     market: market::Market,
     plans: plans::Plans,
+    unread: Option<Unread>,
     /// The files with permission rules, `None` until they were told once.
     rules: Option<Vec<RuleFile>>,
     library: library::Library,
@@ -275,6 +285,7 @@ impl Shell {
             lasting: Default::default(),
             market: Default::default(),
             plans: Default::default(),
+            unread: None,
             rules: None,
             library: Default::default(),
             rooms: Default::default(),
@@ -298,7 +309,17 @@ impl Shell {
         self
     }
 
+    /// With what was not read of the settings.
+    pub fn with_unread(mut self, unread: Option<Unread>) -> Shell {
+        self.unread = unread;
+        self
+    }
+
     // ---- what the screens read ----
+
+    pub fn unread(&self) -> Option<&Unread> {
+        self.unread.as_ref()
+    }
 
     pub fn settings(&self) -> &Settings {
         &self.settings

@@ -286,3 +286,33 @@ fn rights_are_narrowed_and_never_widened() {
         (Manual, &now.permissions.allow)
     );
 }
+
+/// Who began before a denial was written does not know of it.
+#[test]
+fn rights_without_a_new_denial_exceed_those_with_it() {
+    let of = |lists: serde_json::Value| Rights {
+        every: false,
+        permissions: Permissions::read(&json!({"permissions": lists})),
+    };
+    let none = of(json!({}));
+    for lists in [
+        json!({"deny": ["Bash(rm *)"]}),
+        json!({"ask": ["Bash(git push *)"]}),
+        json!({"rules": [{"action": "shell", "resource": "rm *", "effect": "deny"}]}),
+    ] {
+        let some = of(lists.clone());
+        assert!(none.exceeds(&some), "{lists}");
+        assert!(!some.exceeds(&some), "{lists}");
+        assert_eq!(none.narrowed(&some), some);
+    }
+    // what was allowed and is not any more is as much
+    for lists in [
+        json!({"allow": ["Bash(make)"]}),
+        json!({"additionalDirectories": ["/b"]}),
+    ] {
+        let some = of(lists.clone());
+        assert!(some.exceeds(&none) && !none.exceeds(&some), "{lists}");
+    }
+    // one that is held to more than now does no harm
+    assert!(!of(json!({"deny": ["Bash(rm *)"], "ask": ["Edit"]})).exceeds(&none));
+}

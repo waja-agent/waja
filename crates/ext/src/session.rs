@@ -123,7 +123,15 @@ fn launch(app: &App, argv: &[String]) -> Result<Vec<String>> {
         } else if arg == "--isolated" {
             isolated = true;
         } else if let Some(text) = arg.strip_prefix("--config=") {
-            config::merge(&mut values, config::parse(text, "--config")?);
+            let given = config::parse(text, "--config")?;
+            if given.contains_key("permissions") {
+                let file = paths::global(app).join("config.json");
+                return Err(Error::Runtime(format!(
+                    "Permission rules cannot be given with --config. Write them in {}",
+                    file.display()
+                )));
+            }
+            config::merge(&mut values, given);
         } else if arg == "--config" || arg.starts_with("--isolated=") {
             return Err(Error::Runtime("Use --isolated or --config='{...}'".into()));
         } else {

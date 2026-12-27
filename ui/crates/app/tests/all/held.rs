@@ -663,3 +663,23 @@ fn without_a_keeper_all_is_as_before() {
     let effects = d.says(slot, &reply(&effects, "terminals", NOTHING));
     assert_eq!(brief(&effects), ["close"]);
 }
+
+/// The user quits, adds a denial to the settings of the app as the README tells, and starts
+/// it again: the chat went on in the keeper meanwhile, in a program that knows nothing of the denial.
+#[test]
+fn a_kept_chat_is_held_to_a_new_denial() {
+    for (what, permissions) in [
+        ("another mode", serde_json::json!({"defaultMode": "default"})),
+        ("a denial", serde_json::json!({"permissions": {"deny": ["Bash(rm *)"]}})),
+    ] {
+        let mut d = Drive::new();
+        let mut settings = d.shell.settings().clone();
+        settings.permissions = Permissions::read(&permissions);
+        d.shell = waja_app::shell::Shell::new(settings, crate::drive::WAJA.into());
+        let slot = d.taken_over("a1", "one");
+        d.act(Action::Show { slot });
+        d.says(slot, DONE);
+        let effects = brief(&d.send(From::Window, "next"));
+        assert!(!effects.contains(&"message next".to_string()), "{what}: {effects:?}");
+    }
+}

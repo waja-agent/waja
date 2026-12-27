@@ -18,8 +18,8 @@ use waja_core::{App, paths, ui};
 use waja_ext::agent::sent::{self, Stored};
 use waja_ext::{agent, background, chat, gate, llm, model, session, tools};
 use waja_protocol::{
-    ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, RuleFile, RuleKind, SkippedRule, StepState, ThreadItem,
-    Transcript, encode_query,
+    ChatItem, FolderItem, Item, KeyState, Permissions, ProviderItem, Query, RuleFile, RuleKind, SkippedRule, StepState,
+    ThreadItem, Transcript, encode_query,
 };
 use waja_util::{Error, Result};
 
@@ -42,7 +42,7 @@ mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
-const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | quota | permissions | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent";
+const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | quota | permissions [<settings>] | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent";
 const CHAT_USAGE: &str =
     "It is chat rename <id> [name], chat move <id>, chat release <id>, chat schedule <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
@@ -58,7 +58,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "query",
-            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | quota | permissions | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent",
+            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | quota | permissions [<settings>] | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent",
             run: query_command,
             aliases: &[],
             options: &[
@@ -275,6 +275,14 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["providers"] => Query::Providers(providers(app)?),
             ["quota"] => Query::Quota(quota::all(app).await?),
             ["permissions"] => Query::Permissions(permissions(app)),
+            // what a front end sends with each chat has spaces in it
+            ["permissions", _, ..] => {
+                let (_, sent) = commands::word(args.trim());
+                let sent = serde_json::from_str(sent.trim()).ok().filter(Value::is_object);
+                let sent = sent.ok_or_else(|| wrong("query permissions takes the settings of a front end as JSON"))?;
+                gate::configure(app, Permissions::read(&sent));
+                Query::Permissions(permissions(app))
+            }
             ["setup"] => Query::Setup(setup_of(app)?),
             ["folder"] => Query::Folder(folder(app)),
             ["chat"] => return Err(wrong("query chat needs the id of a chat")),
@@ -283,8 +291,8 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["room"] => return Err(wrong("query room needs the id of a room")),
             ["skill"] => return Err(wrong("query skill needs the name of a skill")),
             [
-                question @ ("chats" | "models" | "providers" | "quota" | "permissions" | "setup" | "folder" | "agents"
-                | "skills" | "schedules" | "rooms" | "apps" | "library"),
+                question @ ("chats" | "models" | "providers" | "quota" | "setup" | "folder" | "agents" | "skills"
+                | "schedules" | "rooms" | "apps" | "library"),
                 ..,
             ] => {
                 return Err(wrong(&format!("query {question} takes nothing more")));
@@ -296,10 +304,21 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
     })
 }
 
-/// The rules that hold in this folder. What the app sends with a chat is not among them: no chat is open here.
+/// The rules that hold in this folder. The file for those of the user is always among them, so that a front end can
+/// tell where they are written.
 fn permissions(app: &App) -> Vec<RuleFile> {
-    let files = gate::sources(app);
-    let files = files.iter().map(|source| RuleFile {
+    let sources = gate::sources(app);
+    let own = paths::global(app).join("config.json");
+    let own = gate::Source::empty(gate::Kind::Own, own);
+    let is_known = sources.iter().any(|source| source.file == own.file);
+    let at = sources
+        .iter()
+        .rposition(|source| matches!(source.kind, gate::Kind::App | gate::Kind::Own | gate::Kind::Parent))
+        .map_or(0, |last| last + 1);
+    let (first, others) = sources.split_at(at);
+    let files = first.iter().chain((!is_known).then_some(&own)).chain(others);
+    let files = files.filter(|source| source.file.is_some() || source.says_something());
+    let files = files.map(|source| RuleFile {
         file: source.file.is_some().then(|| source.name(app)),
         kind: match source.kind {
             gate::Kind::App => RuleKind::App,

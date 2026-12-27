@@ -1843,6 +1843,29 @@ impl Language {
             format!("อ่านไฟล์นี้ไม่ได้ ({why}) Waja จึงถามก่อนทุกขั้นตอนจนกว่าจะแก้")
         }
     }
+    /// The same in a few words, for the list of chats.
+    pub fn unread_short(self) -> &'static str {
+        if self.english() {
+            "Not all settings of the app could be read. See Settings → Permissions."
+        } else {
+            "อ่านการตั้งค่าของแอปได้ไม่ครบ ดูที่ ตั้งค่า → สิทธิ์การทำงาน"
+        }
+    }
+    /// Settings of the app that it could not read whole. `stays` tells that the file is still in its place.
+    pub fn unread(self, file: &str, stays: bool) -> String {
+        match (self.english(), stays) {
+            (true, true) => format!(
+                "The settings of the app cannot be read, so Waja asks before every step. Nothing you set now is kept until {file} is mended."
+            ),
+            (true, false) => format!(
+                "Not all settings of the app could be read, and rules among them may not hold. They are kept in {file}. Quit the app, mend them and name the file settings.json again, or delete it."
+            ),
+            (false, true) => format!("อ่านไฟล์ตั้งค่าของแอปไม่ได้ Waja จึงถามก่อนทุกขั้นตอน และจะไม่จำสิ่งที่คุณตั้งจนกว่าจะแก้ {file}"),
+            (false, false) => format!(
+                "อ่านการตั้งค่าเดิมของแอปได้ไม่ครบ กฎในนั้นอาจไม่มีผล ไฟล์เดิมอยู่ที่ {file} ปิดแอปแล้วแก้ไฟล์นั้นและเปลี่ยนชื่อกลับเป็น settings.json หรือลบทิ้งหากไม่ใช้แล้ว"
+            ),
+        }
+    }
     /// How many rules of a file are not shown.
     pub fn more_rules(self, count: usize) -> String {
         if self.english() {
@@ -1876,6 +1899,7 @@ impl Language {
             "a site is written WebFetch(domain:example.com)" => "เว็บไซต์ต้องเขียนเป็น WebFetch(domain:example.com)",
             "its domain is none" => "โดเมนไม่ถูกต้อง",
             "its path steps back" => "พาธมี .. ซึ่งใช้ไม่ได้",
+            "its path is no pattern" => "พาธไม่ใช่รูปแบบที่ใช้ได้",
             "it names no path" => "ไม่ได้ระบุพาธ",
             "a [ in its path does not end" => "[ ในพาธไม่ปิด",
             "its path has a class like [:alpha:]" => "พาธใช้กลุ่มอักษรแบบ [:alpha:] ไม่ได้",

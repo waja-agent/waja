@@ -43,7 +43,7 @@ fn main() {
     let home = of("HOME").unwrap_or_default();
     let library = Path::new(&home).join("Library");
     let settings = settings();
-    let kept = keep::read(&settings, &format!("{home}/Waja"));
+    let kept = keep::open(&settings, &format!("{home}/Waja"));
     let (executable, program) = programs();
     let began = Instant::now();
     let clock = Box::new(move || began.elapsed().as_secs_f64());

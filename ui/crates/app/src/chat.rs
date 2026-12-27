@@ -776,7 +776,7 @@ impl Chat {
         let permission = permission(way);
         if self.waiting.is_empty() && self.program.kept() {
             self.program
-                .check_permission(self.active_policy() != Some(permission), true);
+                .check_permission(self.active_policy().as_ref() != Some(&permission), true);
         }
         self.waiting.push(Pending { message, permission });
     }
@@ -817,7 +817,10 @@ impl Chat {
     /// Does what can be done now, whatever it was that happened. `held` says that a short command has
     /// to end before anything is sent. True when what `waja` has kept has to be asked for before that.
     pub(crate) fn settle(&mut self, held: bool, way: &mut Way) -> bool {
-        let next = self.waiting.first().map_or_else(|| permission(way), |p| p.permission);
+        let next = self
+            .waiting
+            .first()
+            .map_or_else(|| permission(way), |p| p.permission.clone());
         let switch = self.active_policy().is_some_and(|active| active != next);
         if self.rests() {
             self.program.check_permission(switch, false);

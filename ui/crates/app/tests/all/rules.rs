@@ -1,11 +1,12 @@
 //! The permission rules of the user in the settings and on the card of a question.
 
 use waja_app::language::Language;
-use waja_app::shell::{Action, Event, Page};
+use waja_app::port::Call;
+use waja_app::shell::{Action, Effect, Event, Page, Shell, Unread};
 use waja_app::words;
-use waja_protocol::PermissionMode;
+use waja_protocol::{PermissionMode, Permissions};
 
-use crate::drive::{SETUP, call};
+use crate::drive::{SETUP, WAJA, call};
 use crate::window::{WIDE, Window};
 
 const NARROW: (f32, f32) = (360., 780.);
@@ -20,7 +21,7 @@ const RULES: &str = r#"{"permissions":[
      "rules":[{"effect":"ask","rule":"Bash(git push *)"}]},
     {"file":"/Library/Application Support/ClaudeCode/managed-settings.json","kind":"managed","grants":false,
      "rules":[],"broken":"line 3, column 5"}]}"#;
-const NONE: &str = r#"{"permissions":[]}"#;
+const NONE: &str = r#"{"permissions":[{"file":"~/.waja/config.json","kind":"own","grants":true,"rules":[]}]}"#;
 
 /// Opens the permissions in the settings. Gives the number of the question for the rules.
 fn asks(w: &mut Window, size: (f32, f32)) -> u64 {
@@ -91,6 +92,70 @@ fn without_a_rule_the_settings_tell_where_to_write_one() {
         "{:?}",
         w.texts()
     );
+    // the file is where waja says it is
+    let w = told(WIDE, &NONE.replace("~/.waja/", "/Volumes/work/waja/"));
+    assert!(w.says_it("/Volumes/work/waja/config.json") && !w.says_it("~/.waja/config.json"));
+}
+
+#[test]
+fn the_rules_of_the_app_are_told_too() {
+    let mut w = Window::with(WIDE, SETUP, vec![]);
+    let own = serde_json::json!({"permissions": {"deny": ["Bash(rm *)", "Bash(git push *"]}});
+    let mut settings = w.rt.state.shell.settings().clone();
+    settings.permissions = Permissions::read(&own);
+    let sent = settings.permissions.clone();
+    w.rt.update(|s, _| s.shell = Shell::new(settings, WAJA.into()));
+    w.on(Event::Started);
+    let effects = w.did();
+    w.answer(call(&effects, "query setup"), Ok(SETUP));
+    w.act(Action::Page(Page::Setup));
+    w.settle();
+    w.did();
+    w.rt.click("settings-permissions");
+    w.settle();
+    let effects = w.did();
+    let is_sent =
+        |effect: &Effect| matches!(effect, Effect::Call { what: Call::Rules { sent: with }, .. } if *with == sent);
+    assert!(
+        effects.iter().any(is_sent),
+        "waja is asked about the rules of the app too"
+    );
+    let app = r#"{"kind":"app","grants":true,"rules":[{"effect":"deny","rule":"Bash(rm *)"}],
+        "skipped":[{"rule":"Bash(git push *","why":"a bracket does not end"}]}"#;
+    let told = NONE.replacen('[', &format!("[{app},"), 1);
+    w.answer(call(&effects, "query permissions"), Ok(&told));
+    w.settle();
+    for says in ["การตั้งค่าของแอป", "Bash(rm *)", "Bash(git push *", "วงเล็บไม่ปิด"]
+    {
+        assert!(w.says_it(says), "{says}: {:?}", w.texts());
+    }
+}
+
+#[test]
+fn settings_that_were_not_read_are_told_until_they_are_mended() {
+    for (stays, thai, english) in [
+        (false, "กฎในนั้นอาจไม่มีผล", "rules among them may not hold"),
+        (true, "จะไม่จำสิ่งที่คุณตั้ง", "Nothing you set now is kept"),
+    ] {
+        let mut w = Window::with(WIDE, SETUP, vec![]);
+        let settings = w.rt.state.shell.settings().clone();
+        let file = "/home/me/Library/a\u{202e}/settings-unread.json".into();
+        w.rt.update(|s, _| s.shell = Shell::new(settings, WAJA.into()).with_unread(Some(Unread { file, stays })));
+        w.on(Event::Started);
+        let effects = w.did();
+        w.answer(call(&effects, "query setup"), Ok(SETUP));
+        w.settle();
+        assert!(w.says_it("อ่านการตั้งค่าของแอปได้ไม่ครบ"), "{:?}", w.texts());
+        w.act(Action::Page(Page::Setup));
+        w.settle();
+        w.rt.click("settings-permissions");
+        w.settle();
+        assert!(w.says_it(thai) && w.says_it("settings-unread.json"), "{:?}", w.texts());
+        assert!(!w.texts().concat().contains('\u{202e}'));
+        w.act(Action::SetLanguage(Language::English));
+        w.settle();
+        assert!(w.says_it(english), "{:?}", w.texts());
+    }
 }
 
 #[test]
@@ -159,6 +224,7 @@ fn what_is_wrong_is_told_in_the_language_of_the_user() {
         "WebSearch takes no brackets",
         "its domain is none",
         "its path steps back",
+        "its path is no pattern",
         "it names no path",
         "a [ in its path does not end",
         "its path has a class like [:alpha:]",

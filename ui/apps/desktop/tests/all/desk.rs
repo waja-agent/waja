@@ -85,6 +85,7 @@ impl Port for Fake {
     fn call(&self, call: Call, cwd: &str, done: Done) {
         let what = match call {
             Call::Query { what } => what,
+            Call::Rules { .. } => "permissions".into(),
             Call::Schedule { chat, .. } => format!("schedule of {chat}"),
             _ => panic!("{call:?}"),
         };

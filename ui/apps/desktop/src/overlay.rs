@@ -340,7 +340,9 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         file: None,
         start: None,
     };
-    let shell = Shell::new(kept.settings, waja).with_places(kept.places);
+    let shell = Shell::new(kept.settings, waja)
+        .with_places(kept.places)
+        .with_unread(kept.unread);
     let moves = handle.clone();
     let app = app
         .with_state(

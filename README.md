@@ -315,6 +315,8 @@ Waja saves the selection on this Mac for new messages in all chats after the run
 
 The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The lists `allow`, `ask` and `deny` take [permission rules](#permission-rules). Review what you allow carefully. `permissions.alwaysAsk` requests approval even for ordinary reads.
 
+When Waja cannot read this file, because of one comma too many for example, it asks before every step. A list with rules that it cannot read denies instead. In both cases your file is kept as `settings-unread.json` in the same folder, and a note in the sidebar and in [**Settings → Permissions**](ui/shots/window-settings-unread-light.png) says so until you mend it and name it `settings.json` again, or delete it.
+
 These checks apply to chat tool invocations. They cannot constrain a program once it starts, protect against every unexpected shell behavior, or replace macOS permissions. Waja Control retains its own screen-sharing and action confirmations.
 
 #### Working without interruptions
@@ -412,9 +414,10 @@ Waja reads these files anew for each message:
 | `managed-settings.json` of your organization for Claude Code | `deny` and `ask` |
 
 - Of the files of Claude Code only `permissions` is read. What you allowed there, you allowed Claude Code and not the model that Waja uses, so `allow` does not count.
-- [**Settings → Permissions**](ui/shots/window-settings-rules-light.png) (สิทธิ์การทำงาน) shows every file with its rules, and `waja query permissions` prints the same as JSON.
+- [**Settings → Permissions**](ui/shots/window-settings-rules-light.png) (สิทธิ์การทำงาน) shows the rules in the settings of the app and every file with its rules. `waja query permissions` prints those of the files as JSON.
 - A rule that Waja does not understand is skipped and shown there with the reason. A terminal session tells of it when it starts.
-- When [a file cannot be read](ui/shots/window-settings-rules-broken-light.png), nobody knows what it forbids. Every call is asked for until you mend it, and refused in a terminal session.
+- When [a file cannot be read](ui/shots/window-settings-rules-broken-light.png), nobody knows what it forbids. Every call is asked for until you mend it, and refused in a terminal session. With a mistake in the JSON of `~/.waja/config.json` itself Waja does not start, and names the line.
+- Rules cannot be given with `--config`. Waja refuses to start with them.
 - As soon as there is one `deny` or `ask`, changing one of these files is asked for in every mode, or an agent could take its own limits away.
 
 **A rule sees the text of a command, not what a program does.** It does not see a name that is put together from variables, a file that a script opens by itself, or what `grep -r` finds from a folder above. `Bash(git push --force *)` does not match `git push origin main --force`, so deny or ask about `Bash(git push *)`. Rules are no sandbox. Claude Code has the same limits.
@@ -435,7 +438,7 @@ If order is to decide, use `rules`. There the last rule that matches wins within
 
 The `action` is `shell`, `read`, `edit`, `webfetch`, `websearch`, `skill`, `subagent`, `<server>_<tool>` or a pattern such as `*`. In `resource`, `*` stands for any text and `?` for one character.
 
-The settings file of the desktop app takes the same lists. Its `rules` for `shell` are stricter: with a `deny` among them Waja blocks every command whose syntax it cannot check, a list that is wrong denies everything, and Full access keeps its narrower checks.
+The settings file of the desktop app takes the same lists. Its `rules` for `shell` are stricter: with a `deny` among them Waja blocks every command whose syntax it cannot check, a list that is wrong denies everything, and Full access keeps its narrower checks. A new `deny` or `ask` there also holds for chats that went on while the app was closed.
 
 ### English and Thai dictation
 
@@ -463,7 +466,7 @@ Open [the local demo](http://127.0.0.1:8080/) in a browser. The debug build is l
 
 Waja keeps its settings and chats in `~/.waja`. Set `WAJA_HOME` to use another folder. Your own `config.json`, `.env`, `AGENTS.md`, `skills/`, `prompts/`, `plugins/`, `commands/` and `references/` are directly in it.
 
-Earlier versions had these in `~/.waja/config/.waja/`. The first start of this version moves them and leaves a link there, so that an earlier version goes on with the same files. The files that were in use go on being used. If `~/.waja` had a file or folder of the same name, which no version read until now, it is laid aside in `~/.waja/config/.waja-before/`, and `waja` names it at each start in the terminal until you remove it. When you had made `~/.waja/config/.waja` a link to a folder elsewhere, nothing moves and that folder stays in use.
+Earlier versions had these in `~/.waja/config/.waja/`. The first start of this version moves them and leaves a link there, so that an earlier version goes on with the same files. The files that were in use go on being used. If `~/.waja` had a file or folder of the same name, which no version read until now, it is laid aside in `~/.waja/config/.waja-before/`, and `waja` names it at each start in the terminal until you remove it. When you had made `~/.waja/config/.waja` a link to a folder elsewhere, nothing moves and that folder stays in use. The same holds when it is a repository (`.git`), which would otherwise take in the keys and chats in `~/.waja`.
 
 ### LiteLLM (the first choice)
 

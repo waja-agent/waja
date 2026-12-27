@@ -177,6 +177,10 @@ pub enum Call {
     Query {
         what: String,
     },
+    /// The permission rules that hold in the folder, those that the app sends with a chat among them.
+    Rules {
+        sent: waja_protocol::Permissions,
+    },
     /// Chooses the provider; an empty `url` leaves its address as it is.
     Provider {
         name: String,
@@ -292,7 +296,7 @@ pub enum Call {
 impl Call {
     /// Whether it changes nothing that the user has set, so that nothing has to wait for it.
     pub fn only_asks(&self) -> bool {
-        matches!(self, Call::Query { .. } | Call::RefreshApp { .. }) || self.goes_far()
+        matches!(self, Call::Query { .. } | Call::Rules { .. } | Call::RefreshApp { .. }) || self.goes_far()
     }
 
     /// Whether it asks somebody who may be far away, for more than a few words.

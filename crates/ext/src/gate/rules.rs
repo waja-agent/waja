@@ -89,7 +89,7 @@ struct Parts {
 /// Files that a command is about.
 #[derive(Default)]
 struct Named {
-    files: Vec<PathBuf>,
+    files: Vec<paths::File>,
     /// What it takes with all that is in it.
     whole: Vec<PathBuf>,
     /// Whether it names more of them in a folder that nobody knows.
@@ -181,7 +181,7 @@ impl Rule {
             (What::Files { writes, places }, Deed::Command(command)) if !allows => {
                 let named = command.named(*writes);
                 named.lost
-                    || named.files.iter().any(|path| places.have(path))
+                    || named.files.iter().any(|file| places.have_file(file))
                     || named.whole.iter().any(|path| places.holds(path))
             }
             (What::Site(sites), Deed::Url(url)) => host(url).is_some_and(|host| sites.is_match(&host)),
@@ -481,14 +481,14 @@ impl Command<'_> {
             if name.contains(['*', '?', '[']) {
                 match paths::meets(&path) {
                     Ok(met) if whole => found.whole.extend(met),
-                    Ok(met) => found.files.extend(met),
+                    Ok(met) => found.files.extend(met.into_iter().map(paths::File::new)),
                     // too many to look at each
                     Err(folder) => found.whole.push(folder),
                 }
             }
             match whole {
                 true => found.whole.push(path),
-                false => found.files.push(path),
+                false => found.files.push(paths::File::new(path)),
             }
         }
     }

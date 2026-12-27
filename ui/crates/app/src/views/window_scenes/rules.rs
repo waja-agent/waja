@@ -1,6 +1,7 @@
 //! The pictures of the permission rules in the settings, and of a question that one of them asks. All are made up.
 
 use super::{Action, Done, FOLDER, MODELS, Page, Screen, play, set_up};
+use crate::shell::{Shell, Unread};
 
 /// The settings with the permissions in view, and what was told of the rules.
 fn told(s: &mut Screen, files: &str) {
@@ -24,14 +25,36 @@ pub fn rules(s: &mut Screen) {
 }
 
 pub fn none(s: &mut Screen) {
-    told(s, "");
+    told(
+        s,
+        r#"{"file":"~/.waja/config.json","kind":"own","grants":true,"rules":[]}"#,
+    );
+}
+
+/// The settings of the app were not read, and stand beside now.
+pub fn unread(s: &mut Screen) {
+    none(s);
+    set_unread(s);
+}
+
+/// The same in the list of chats.
+pub fn unread_chats(s: &mut Screen) {
+    play(s);
+    set_unread(s);
+}
+
+fn set_unread(s: &mut Screen) {
+    let file = "/Users/me/Library/Application Support/Waja/settings-unread.json".into();
+    let empty = Shell::new(s.shell.settings().clone(), String::new());
+    let shell = std::mem::replace(&mut s.shell, empty);
+    s.shell = shell.with_unread(Some(Unread { file, stays: false }));
 }
 
 pub fn broken(s: &mut Screen) {
     told(
         s,
-        r#"{"file":"~/.waja/config.json","kind":"own","grants":true,"rules":[],"broken":"line 3, column 5"},
-{"file":"~/.claude/settings.json","kind":"claude","grants":false,"rules":[{"effect":"ask","rule":"Bash(git push *)"}]}"#,
+        r#"{"file":"~/.waja/config.json","kind":"own","grants":true,"rules":[{"effect":"ask","rule":"Bash(git push *)"}]},
+{"file":"~/.claude/settings.json","kind":"claude","grants":false,"rules":[],"broken":"line 3, column 5"}"#,
     );
 }
 

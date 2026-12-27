@@ -1,6 +1,7 @@
 //! The paths of rules, written as in a `.gitignore`: `//x` from the root of the disk, `~/x` from the home of the
 //! user, `/x` from where the rule stands and `x` from the folder of work.
 
+use std::cell::OnceCell;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -24,6 +25,28 @@ pub(super) struct Places {
     deep: Option<String>,
     /// The names in it with letters that can be written in more than one way.
     letters: Vec<String>,
+}
+
+/// A file that a command names. Where it lies is looked at once, however many rules there are: a pattern can stand
+/// for a thousand files.
+pub(super) struct File {
+    pub path: PathBuf,
+    straight: PathBuf,
+    leads: OnceCell<Option<PathBuf>>,
+}
+
+impl File {
+    pub fn new(path: PathBuf) -> File {
+        File {
+            straight: straight(&path),
+            path,
+            leads: OnceCell::new(),
+        }
+    }
+
+    fn leads(&self) -> Option<&Path> {
+        self.leads.get_or_init(|| resolve(&self.path)).as_deref()
+    }
 }
 
 /// What in a part of a path stands for more than itself.
@@ -147,8 +170,13 @@ impl Places {
     /// Whether a path, from the root of the disk, is one of them: as it is named or by where it leads. One that is
     /// allowed has to be both.
     pub fn have(&self, path: &Path) -> bool {
-        let named = self.has(&straight(path));
-        let leads = || resolve(path).is_some_and(|path| self.has(&path));
+        self.have_file(&File::new(path.to_path_buf()))
+    }
+
+    /// As [`have`](Self::have), for a file that many rules are asked about.
+    pub fn have_file(&self, file: &File) -> bool {
+        let named = self.has(&file.straight);
+        let leads = || file.leads().is_some_and(|path| self.has(path));
         if self.allows {
             named && leads()
         } else {

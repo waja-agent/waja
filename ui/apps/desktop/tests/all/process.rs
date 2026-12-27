@@ -610,8 +610,16 @@ fn every_call_has_its_form() {
         on,
     };
     let url = "http://localhost:4000";
-    let forms: [(Call, &[&str], &str); 9] = [
+    let rules = serde_json::json!({"defaultMode": "plan", "permissions": {"deny": ["Bash(rm  -rf *)"]}});
+    let forms: [(Call, &[&str], &str); 10] = [
         (Call::Query { what: text("chats") }, &["query", "chats"], ""),
+        (
+            Call::Rules {
+                sent: waja_protocol::Permissions::read(&rules),
+            },
+            &["query", "permissions", &rules.to_string()],
+            "",
+        ),
         (
             Call::Query {
                 what: text("chat k3j9"),

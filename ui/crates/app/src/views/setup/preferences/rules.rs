@@ -10,8 +10,6 @@ use crate::look::{self, Ground};
 use crate::shell::{Action, Page};
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
 
-/// Where the user writes rules that hold everywhere.
-const OWN: &str = "~/.waja/config.json";
 /// The most rules of a file that are shown.
 const MOST: usize = 100;
 
@@ -55,7 +53,6 @@ impl Draw<'_> {
             .child(again);
         let failed = s.shell.no_rules();
         let blocks = match s.shell.rules() {
-            Some([]) => vec![none(on)],
             Some(files) => files.iter().enumerate().map(|(n, file)| self.file(n, file)).collect(),
             None => vec![],
         };
@@ -71,6 +68,10 @@ impl Draw<'_> {
                     .child(head)
                     .child(lines(on.lang.rules_in(&parts::honest(&folder)), on.mute).wrap_anywhere()),
             )
+            .children(s.shell.unread().map(|unread| {
+                let file = parts::honest(&tilde(&unread.file, &s.home));
+                parts::why(on, "note-unread", &on.lang.unread(&file, unread.stays), 0.)
+            }))
             .children(failed.map(|why| parts::why(on, "note-rules", on.lang.text(why), 0.)))
             .children((!blocks.is_empty()).then(|| self.group("", blocks)))
     }
@@ -118,6 +119,14 @@ impl Draw<'_> {
             .gap(10.)
             .child(head.w_full())
             .children(note(on, file).map(|note| lines(note, on.mute)))
+            .children(says_nothing(file).then(|| {
+                let none = tr(
+                    on,
+                    "No rules yet. Write your own in this file.",
+                    "ยังไม่มีกฎ เขียนกฎของคุณได้ในไฟล์นี้",
+                );
+                lines(none, on.mute)
+            }))
             .children(
                 file.broken
                     .as_ref()
@@ -143,17 +152,9 @@ fn says(on: &Ground, key: String, rule: &str) -> El {
     parts::told(on, key, &short(rule), true)
 }
 
-fn none(on: &Ground) -> El {
-    col()
-        .w_full()
-        .py(16.)
-        .gap(2.)
-        .child(strong(tr(on, "No rules yet", "ยังไม่มีกฎ"), on.ink))
-        .child(lines(
-            tr(on, "Write your own in this file:", "เขียนกฎของคุณได้ในไฟล์นี้"),
-            on.mute,
-        ))
-        .child(path(on, "own-rules".into(), OWN))
+/// The file for the rules of the user is told also when there are none in it.
+fn says_nothing(file: &RuleFile) -> bool {
+    file.rules.is_empty() && file.skipped.is_empty() && file.broken.is_none()
 }
 
 fn effect_name(on: &Ground, effect: Effect) -> &'static str {

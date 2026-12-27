@@ -359,7 +359,13 @@ impl Shell {
             Question::Skill => format!("skill {}", self.loaded_skill()),
             Question::Rooms => "rooms".into(),
             Question::Quota => "quota".into(),
-            Question::Rules => "permissions".into(),
+            Question::Rules => {
+                let sent = self.settings.permissions.clone();
+                self.calls.forget(question);
+                return self
+                    .calls
+                    .call(Call::Rules { sent }, cwd, Asked::Question(question), way);
+            }
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => match self.chat(slot).and_then(Chat::beginning) {
                     Some(at) => format!("chat {id} until={at}"),

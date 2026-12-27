@@ -102,7 +102,7 @@ impl Window {
             !matches!(
                 effect,
                 Effect::Call {
-                    what: Call::Query { .. },
+                    what: Call::Query { .. } | Call::Rules { .. },
                     ..
                 } | Effect::KeepPlaces(_)
             )

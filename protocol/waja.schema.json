@@ -663,7 +663,7 @@
               "why": { "type": "string" },
               "help": { "type": "string", "description": "What the user can do: a command for the terminal, or a page." } } } } } },
         { "required": ["permissions"], "properties": { "permissions": {
-          "description": "The answer to query permissions: the files with permission rules that hold in this folder, those that count most first. Between files a denial counts more than a question, and a question more than what is allowed.",
+          "description": "The answer to query permissions, and to query permissions <permission_settings>, which tells of the rules that the app sends too: the files with permission rules that hold in this folder, those that count most first. The one for the rules of the user is always there, also when none stand in it. Between files a denial counts more than a question, and a question more than what is allowed.",
           "type": "array", "items": {
             "type": "object", "required": ["kind", "grants", "rules"],
             "properties": {

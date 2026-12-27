@@ -93,6 +93,16 @@ fn launch_options_come_before_the_first_command_word() {
         };
         assert!(error.to_string().contains("--config"), "{error}");
     }
+    // a rule that is not read is not taken without a word
+    let Err(error) = boot_with(&world, &[r#"--config={"permissions":{"deny":["Bash"]}}"#], &[]) else {
+        panic!("booted with a rule in --config");
+    };
+    let why = error.to_string();
+    assert!(
+        why.starts_with("Permission rules cannot be given with --config"),
+        "{why}"
+    );
+    assert!(why.ends_with("config.json"), "{why}");
     let app = boot_with(
         &world,
         &[

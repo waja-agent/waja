@@ -274,6 +274,7 @@ fn ordered(order: &ToKeeper) -> String {
 fn called(call: &Call) -> String {
     match call {
         Call::Query { what } => format!("query {what}"),
+        Call::Rules { .. } => "query permissions".into(),
         Call::Provider { name, url } => format!("provider {name} {url}"),
         Call::Model { id } => format!("model {id}"),
         Call::Key { provider, .. } => format!("key {provider}"),

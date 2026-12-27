@@ -4,14 +4,14 @@
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use waja_app::language::Language;
-use waja_app::shell::{Background, Leave, Places, Settings};
+use waja_app::shell::{Background, Leave, Places, Settings, Unread};
 use waja_app::views::window::{ChatSort, SidebarOrder, TeamView};
 use waja_protocol::PermissionMode;
 use waja_protocol::keeper::KeeperSettings;
@@ -33,6 +33,8 @@ pub struct Kept {
     pub places: Places,
     /// Where the window was, and how large. `None` before it was open once.
     pub window: Option<Frame>,
+    /// What [`open`] could not read.
+    pub unread: Option<Unread>,
 }
 
 impl From<Settings> for Kept {
@@ -44,6 +46,7 @@ impl From<Settings> for Kept {
             settings,
             places: Places::new(),
             window: None,
+            unread: None,
         }
     }
 }
@@ -159,7 +162,94 @@ pub fn read(path: &Path, folder: &str) -> Kept {
             [Some(x), Some(y), Some(width), Some(height)] => Some([x, y, width, height]),
             _ => None,
         },
+        unread: None,
     }
+}
+
+/// How much of the settings was understood.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    All,
+    /// All but some of what asks or denies.
+    NotAllRules,
+    Nothing,
+}
+
+fn understood(path: &Path) -> Read {
+    let text = match fs::read(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Read::All,
+        Err(_) => return Read::Nothing,
+    };
+    if text.iter().all(u8::is_ascii_whitespace) {
+        return Read::All;
+    }
+    let Ok(Value::Object(all)) = serde_json::from_slice(&text) else {
+        return Read::Nothing;
+    };
+    let written = match all.get("permissions") {
+        None => return Read::All,
+        Some(Value::Object(written)) => written.clone(),
+        Some(_) => return Read::Nothing,
+    };
+    let known = waja_protocol::Permissions::read(&Value::Object(all)).json();
+    let is_kept = |name: &str| match (written.get(name), known["permissions"].get(name)) {
+        (Some(Value::Array(list)), None) => list.is_empty(),
+        (written, known) => written == known,
+    };
+    match ["ask", "deny", "rules"].into_iter().all(is_kept) {
+        true => Read::All,
+        false => Read::NotAllRules,
+    }
+}
+
+/// As [`read`], for the app, which writes into the file from now on. The user writes rules there by hand, so what
+/// was not understood is laid aside before that and told, and of a file that says nothing it is not known what it
+/// denied: every step is asked for. What an earlier start laid aside is told as long as it is there.
+pub fn open(path: &Path, folder: &str) -> Kept {
+    let mut kept = read(path, folder);
+    let read = understood(path);
+    if read == Read::All {
+        kept.unread = asides(path).filter(|aside| aside.exists()).last().map(is_at);
+        return kept;
+    }
+    if read == Read::Nothing {
+        kept.settings.every = true;
+        kept.settings.permissions.mode = PermissionMode::Manual;
+    }
+    kept.unread = Some(lay_aside(path, &kept).map_or_else(
+        |_| Unread {
+            stays: true,
+            ..is_at(path.to_path_buf())
+        },
+        is_at,
+    ));
+    kept
+}
+
+fn is_at(file: PathBuf) -> Unread {
+    Unread {
+        file: file.display().to_string(),
+        stays: false,
+    }
+}
+
+/// The names for what is laid aside.
+fn asides(path: &Path) -> impl Iterator<Item = PathBuf> {
+    let first = std::iter::once("settings-unread.json".to_owned());
+    let names = first.chain((2..100).map(|n| format!("settings-unread-{n}.json")));
+    names.map(|name| path.with_file_name(name))
+}
+
+/// Copies the file and writes into it what was understood. When one of both cannot be done, it stays as it is.
+fn lay_aside(path: &Path, kept: &Kept) -> io::Result<PathBuf> {
+    let aside = asides(path).find(|aside| aside.symlink_metadata().is_err());
+    let aside = aside.ok_or(io::ErrorKind::AlreadyExists)?;
+    let done = fs::copy(path, &aside).and_then(|_| write(path, kept));
+    if done.is_err() {
+        let _ = fs::remove_file(&aside);
+    }
+    done.map(|()| aside)
 }
 
 /// Whether there is such a folder. One on another computer may take its time; then it counts as there.
@@ -170,8 +260,12 @@ fn is_there(folder: &str) -> bool {
     looks.is_err() || there.recv_timeout(LOOK).unwrap_or(true)
 }
 
-/// Puts it into the file, whole or not at all. Only the user can read it.
+/// Puts it into the file, whole or not at all. Only the user can read it. A file that was not read and is still
+/// there is never written over.
 pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
+    if kept.unread.as_ref().is_some_and(|unread| unread.stays) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut settings = kept.settings.clone();
     normalize_grants(&mut settings, false);
     let Settings {

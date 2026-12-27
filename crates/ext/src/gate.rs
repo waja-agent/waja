@@ -621,6 +621,17 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
     if tool == "mcp" {
         args = tools::integrations::sent(&args);
     }
+    let outside = if call.foreign && foreign::is_file_tool(&tool) {
+        foreign::leads(app, &tool, &args)?
+    } else if tool != "terminal" && tools::native(app, &tool)? {
+        tools::outside(app, &tool, &args)?
+    } else {
+        Vec::new()
+    };
+    if tool == "memory" || tool == "revert" && !flag(&args, "preview") {
+        tell_changes(app, &tool, &mut args)?;
+    }
+    tell_places(&tool, &mut args, &outside)?;
     tell_rule(&mut args, Some(&verdict));
     let is_command = tool == "terminal";
     args.remove(PATHS);
@@ -950,22 +961,9 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
     question.args.remove(PATHS);
     tell_rule(&mut question.args, ruled);
     if review && can_prompt(app) && permissions.as_ref().is_none_or(|p| p.mode != PermissionMode::Plan) {
-        if tool == "revert" {
-            tools::describe_revert(app, &mut question.args)?;
-        } else {
-            question.args.entry("scope").or_insert_with(|| "project".into());
-        }
+        tell_changes(app, tool, &mut question.args)?;
     }
-    // Neither a link nor `~` tells where it leads, so the card does.
-    let (path, patch) = (string(args, "path"), string(args, "patch"));
-    let headers = patch
-        .lines()
-        .filter_map(|line| line.strip_prefix("*** ")?.split_once(": "));
-    let names: Vec<&str> = headers.map(|(_, name)| name).chain([path.as_str()]).collect();
-    let named = |path: &PathBuf| names.iter().any(|name| std::path::Path::new(name) == path);
-    if tool != "revert" && outside.iter().any(|path| !named(path)) {
-        question.args.insert("leads_to".into(), serde_json::to_value(&outside)?);
-    }
+    tell_places(tool, &mut question.args, &outside)?;
     let cancel = kernel::cancel(app);
     let allow = tokio::select! {
         biased;
@@ -1033,6 +1031,30 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
 }
 
 const UNATTENDED: &str = "This step requires permission or is restricted. Nothing ran. This job runs without prompts. Do not retry this step or run extra checks just to prove it never ran. Finish independent work and report the limitation.";
+
+/// Tells in a question what a note or a restoring changes.
+fn tell_changes(app: &App, tool: &str, args: &mut Settings) -> Result<()> {
+    if tool == "revert" {
+        return tools::describe_revert(app, args);
+    }
+    args.entry("scope").or_insert_with(|| "project".into());
+    Ok(())
+}
+
+/// Neither a link nor `~` tells where it leads, so the question does. `outside` is where the files of the call are
+/// that are not in the project.
+fn tell_places(tool: &str, args: &mut Settings, outside: &[PathBuf]) -> Result<()> {
+    let (path, patch) = (string(args, "path"), string(args, "patch"));
+    let headers = patch
+        .lines()
+        .filter_map(|line| line.strip_prefix("*** ")?.split_once(": "));
+    let names: Vec<&str> = headers.map(|(_, name)| name).chain([path.as_str()]).collect();
+    let named = |path: &PathBuf| names.iter().any(|name| std::path::Path::new(name) == path);
+    if tool != "revert" && outside.iter().any(|path| !named(path)) {
+        args.insert("leads_to".into(), serde_json::to_value(outside)?);
+    }
+    Ok(())
+}
 
 /// Tells in a question which rule has it asked.
 fn tell_rule(args: &mut Settings, verdict: Option<&Verdict>) {

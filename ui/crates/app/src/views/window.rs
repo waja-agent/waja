@@ -518,6 +518,8 @@ pub const SCENES: &[Scene] = &[
     ("window-settings-rules", scenes::rules::rules),
     ("window-settings-rules-none", scenes::rules::none),
     ("window-settings-rules-broken", scenes::rules::broken),
+    ("window-settings-unread", scenes::rules::unread),
+    ("window-unread", scenes::rules::unread_chats),
     ("window-ask-rule", scenes::rules::asks),
     ("window-setup-sign-in", scenes::plans::sign_in),
     ("window-setup-sign-in-waits", scenes::plans::signing_in),
@@ -559,6 +561,7 @@ pub const SCENES: &[Scene] = &[
     ("window-settings-rules-360", scenes::rules::rules),
     ("window-settings-rules-none-360", scenes::rules::none),
     ("window-settings-rules-broken-360", scenes::rules::broken),
+    ("window-settings-unread-360", scenes::rules::unread),
     ("window-ask-rule-360", scenes::rules::asks),
 ];
 

@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 
 use serde_json::json;
@@ -414,4 +415,74 @@ fn the_home_is_no_project() {
     let link = world.boot().user_home.join("by link");
     symlink(home(&world), &link).unwrap();
     assert!(!paths::projects(&app, Some(&link)).contains(&link));
+}
+
+fn git(folder: &Path, home: &Path, args: &[&str]) -> String {
+    let out = Command::new("/usr/bin/git")
+        .args(["-c", "user.name=a", "-c", "user.email=a@a.test"])
+        .args(args)
+        .current_dir(folder)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Somebody keeps their settings in a repository of their own, right where they lay.
+#[test]
+fn a_repository_of_the_settings_takes_in_no_keys_and_chats() {
+    let world = World::new();
+    let home = world.boot().home;
+    let user = world.boot().user_home;
+    let old = old(&world);
+    put(old.join("config.json"), r#"{"model": "mine"}"#);
+    put(old.join(".gitignore"), ".env\n");
+    put(old.join(".env"), "KEY=made-up\n");
+    git(&old, &user, &["init", "-q"]);
+    git(&old, &user, &["add", "-A"]);
+    git(&old, &user, &["commit", "-qm", "settings"]);
+    put(home.join("mcp-auth/abc"), "made-up token");
+    put(home.join("model-auth/chatgpt"), "made-up token");
+    put(home.join("chats/1234567890/messages.jsonl"), "private");
+    let app = start(&world);
+    assert_eq!((paths::global(&app), model(&app)), (old.clone(), "mine".into()));
+    let told = paths::left(&app).unwrap();
+    assert!(
+        told.contains("repository (.git)") && told.contains("are used where they are"),
+        "{told}"
+    );
+    // what the user has always done
+    git(&old, &user, &["add", "-A"]);
+    let taken = git(&old, &user, &["diff", "--cached", "--name-only"]);
+    for name in ["mcp-auth", "model-auth", "chats"] {
+        assert!(!taken.contains(name), "about to be committed:\n{taken}");
+    }
+}
+
+/// `WAJA_HOME` of another Waja is the `.waja` of a folder that the user trusts in this one.
+#[test]
+fn the_keys_of_another_home_are_not_those_of_a_project() {
+    let world = World::new();
+    let folder = world.boot().user_home.join("second");
+    let mut other = world.boot();
+    other.home = folder.join(".waja");
+    put(other.home.join("config/.waja/.env"), "OTHER_KEY=made-up\n");
+    put(
+        other.home.join("config/.waja/config.json"),
+        r#"{"model": "of the other"}"#,
+    );
+    let mut mine = world.boot();
+    mine.cwd = folder.clone();
+    let first = boot(mine, &TABLE, None).unwrap();
+    paths::set_trust(&first, &folder, true).unwrap();
+    let before = (config::env(&first).unwrap(), config::load(&first).unwrap());
+    boot(other, &TABLE, None).unwrap();
+    let mut mine = world.boot();
+    mine.cwd = folder.clone();
+    let again = boot(mine, &TABLE, None).unwrap();
+    let after = (config::env(&again).unwrap(), config::load(&again).unwrap());
+    assert_eq!(after, before);
 }

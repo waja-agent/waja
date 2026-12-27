@@ -1,7 +1,7 @@
 //! The program of one chat, as far as the app knows it: whether there is one, and what was sent to
 //! it that it has not dealt with yet. It knows messages by their numbers alone.
 
-use waja_protocol::{Compose, Mode, PermissionMode, ToWaja, Why};
+use waja_protocol::{Compose, Mode, PermissionMode, Permissions, ToWaja, Why};
 
 use crate::chat::{IN_USE, Slot};
 use crate::event::{Effect, Way};
@@ -23,12 +23,14 @@ pub(crate) enum Program {
 }
 
 /// The policy at submission must also match the process that receives the message.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TurnPolicy {
     pub mode: PermissionMode,
     pub every: bool,
     pub deny_prompts: bool,
     pub unrestricted: bool,
+    /// What the user has written in the settings. A chat that the keeper held may have begun before that.
+    pub rules: Permissions,
 }
 
 impl TurnPolicy {
@@ -38,6 +40,14 @@ impl TurnPolicy {
             every: every || permissions.always_ask,
             deny_prompts: permissions.deny_prompts,
             unrestricted: !every && permissions.unrestricted(),
+            rules: Permissions {
+                directories: permissions.directories.clone(),
+                allow: permissions.allow.clone(),
+                ask: permissions.ask.clone(),
+                deny: permissions.deny.clone(),
+                rules: permissions.rules.clone(),
+                ..Permissions::default()
+            },
         }
     }
 }
@@ -226,7 +236,7 @@ impl Program {
 
     pub fn active_permission(&self) -> Option<TurnPolicy> {
         match self {
-            Program::Open(run) | Program::Closing(run, _) => Some(run.permission),
+            Program::Open(run) | Program::Closing(run, _) => Some(run.permission.clone()),
             Program::None => None,
         }
     }

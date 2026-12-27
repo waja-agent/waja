@@ -186,13 +186,24 @@ pub(super) fn way(app: &App, policy: Option<&Permissions>, tool: &str, args: &Se
         .or(meets)
         .or(open.then_some(Reason::Review))
         .or(hidden(&below).then_some(if writes { Reason::Review } else { Reason::Change }));
+    let leads = unless_shown(&root, args, real);
+    Ok(Way { reason, leads })
+}
+
+fn unless_shown(root: &Path, args: &Settings, real: PathBuf) -> Vec<PathBuf> {
     let shown = string(args, "path");
-    let leads = if real == Path::new(&shown) || real == root.join(&shown) {
+    if real == Path::new(&shown) || real == root.join(&shown) {
         vec![]
     } else {
         vec![real]
-    };
-    Ok(Way { reason, leads })
+    }
+}
+
+/// The place that a call is about, when the arguments do not show it.
+pub(super) fn leads(app: &App, tool: &str, args: &Settings) -> Result<Vec<PathBuf>> {
+    let root = app.cwd().canonicalize()?;
+    let real = own::leads(&target(app, &root, tool, args).0);
+    Ok(real.map_or_else(Vec::new, |real| unless_shown(&root, args, real)))
 }
 
 /// The place that a call names.

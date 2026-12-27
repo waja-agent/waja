@@ -3048,7 +3048,10 @@ fn the_permission_rules_are_told_by_their_files() {
         let settings = json!({"env": {"TOKEN": "s3cret"}, "permissions": permissions, "model": "s3cret"});
         fs::write(file, settings.to_string()).unwrap();
     };
-    assert_eq!(query(&world, "permissions").value(), json!({"permissions": []}));
+    // the file for the rules of the user is told before there is one
+    let file = tilde(&world, &world.boot().home.join("config.json"));
+    let none = json!({"file": file, "kind": "own", "grants": true, "rules": []});
+    assert_eq!(query(&world, "permissions").value(), json!({"permissions": [none]}));
     let ordered = json!({"action": "shell", "resource": "git *", "effect": "ask"});
     configure(
         &world,
@@ -3085,7 +3088,47 @@ fn the_permission_rules_are_told_by_their_files() {
     let said = query(&world, "permissions");
     assert!(!said.out.contains("s3cret"), "{}", said.out);
     assert_eq!(said.value(), json!({"permissions": [own, project, claude, broken]}));
-    assert!(query(&world, "permissions all").error().contains("takes nothing more"));
+    assert!(query(&world, "permissions all").error().contains("as JSON"));
+    assert!(query(&world, "permissions []").error().contains("as JSON"));
+}
+
+#[test]
+fn the_rules_that_a_front_end_sends_are_told_with_those_of_the_files() {
+    let world = World::new();
+    let file = tilde(&world, &world.boot().home.join("config.json"));
+    let own = json!({"file": file, "kind": "own", "grants": true, "rules": []});
+    let ordered = json!({"action": "shell", "resource": "git *", "effect": "ask"});
+    let lists = json!({"deny": ["Bash(rm  -rf *)", "Bash(x"], "rules": [ordered]});
+    let sent = json!({"defaultMode": "auto", "permissions": lists});
+    let app = json!({
+        "kind": "app", "grants": true,
+        "rules": [{"effect": "deny", "rule": "Bash(rm  -rf *)"}, {"effect": "ask", "rule": "shell git *"}],
+        "skipped": [{"rule": "Bash(x", "why": "a bracket does not end"}],
+    });
+    let said = ask(&world, &["query", "permissions", &sent.to_string()]);
+    assert_eq!(said.value(), json!({"permissions": [app, own]}));
+    // one without rules is not worth a line
+    let said = ask(
+        &world,
+        &["query", "permissions", r#"{"defaultMode":"plan","permissions":{}}"#],
+    );
+    assert_eq!(said.value(), json!({"permissions": [own]}));
+}
+
+/// The user keeps the settings in a place of their own, by a link that an earlier version was given.
+#[test]
+fn the_file_for_the_rules_of_the_user_is_told_where_it_is_read() {
+    let world = World::new();
+    let boot = world.boot();
+    let kept = boot.user_home.join("dotfiles");
+    fs::create_dir_all(&kept).unwrap();
+    fs::create_dir_all(boot.home.join("config")).unwrap();
+    std::os::unix::fs::symlink(&kept, boot.home.join("config/.waja")).unwrap();
+    let file = tilde(&world, &boot.home.join("config/.waja/config.json"));
+    assert_eq!(
+        query(&world, "permissions").value()["permissions"][0]["file"],
+        json!(file)
+    );
 }
 
 /// A path as the user knows it.
