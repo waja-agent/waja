@@ -129,7 +129,8 @@ fn a_chat_that_cannot_be_read_is_asked_for_everything() {
         "c": 4,
         "d": {"every": false, "permissions": {}},
         // rights that a later version has: whoever reads less of them must not take the rest for all
-        "e": {"every": false, "permissions": {"defaultMode": "auto", "permissions": {"ask": ["Bash(rm *)"]}}},
+        "e": {"every": false, "permissions": {"defaultMode": "auto", "permissions": {"askLater": ["Bash(rm *)"]}}},
+        "f": {"every": false, "permissions": {"defaultMode": "auto", "permissions": {"ask": ["Bash(rm *)"]}}},
     });
     let path = home.path().join("keeper.json");
     std::fs::write(&path, json!({"v": 1, "chats": chats, "more": 2}).to_string()).unwrap();
@@ -138,6 +139,11 @@ fn a_chat_that_cannot_be_read_is_asked_for_everything() {
         assert_eq!(kept.used(chat).1.mode, PermissionMode::Manual);
     }
     assert_eq!(kept.used("b"), (false, strict()));
+    let (_, known) = kept.used("f");
+    assert_eq!(
+        (known.mode, known.ask),
+        (PermissionMode::Auto, vec!["Bash(rm *)".to_string()])
+    );
     kept.uses("c", false, &strict());
     assert_eq!(
         (file(&home)["more"].clone(), file(&home)["chats"]["b"]["more"].clone()),

@@ -4,7 +4,7 @@
 {"proof":{"mac":"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"}}
 {"list":{}}
 {"open":{"number":1,"cwd":"/work","every":false,"permissions":{"defaultMode":"default","permissions":{}}}}
-{"open":{"number":2,"chat":"k3j9x0a1bc","agent":"x1y2z3","cwd":"/work/app","every":true,"permissions":{"defaultMode":"acceptEdits","permissions":{"disableBypassPermissionsMode":"disable","additionalDirectories":["/data"],"rules":[{"action":"shell","resource":"git push *","effect":"ask"}],"allow":["Bash(make check)"]}}}}
+{"open":{"number":2,"chat":"k3j9x0a1bc","agent":"x1y2z3","cwd":"/work/app","every":true,"permissions":{"defaultMode":"acceptEdits","permissions":{"disableBypassPermissionsMode":"disable","additionalDirectories":["/data"],"rules":[{"action":"shell","resource":"git push *","effect":"ask"}],"allow":["Bash(make check)"],"ask":["Bash(git push *)"],"deny":["Read(.env)"]}}}}
 {"attach":{"number":3,"key":7,"at":12}}
 {"attach":{"number":4,"key":8}}
 {"chat":{"number":3,"line":{"answer":{"id":4,"allow":"once"}}}}

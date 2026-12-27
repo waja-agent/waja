@@ -79,15 +79,15 @@ Rules:
 
 **Interfaces, produces:**
 - `Permissions { ask: Vec<String>, deny: Vec<String>, .. }`, read, written and handed on by `json()` and `argument()`.
-- `ShellRule` becomes `ActionRule { action: String, resource: String, effect: Effect }`. `action` is one word; `*` and `?` may stand anywhere in `resource`.
+- `ShellRule` becomes `ActionRule { action: String, resource: String, effect: Effect }`. `action` is one word that Waja knows, the tool of an app or a pattern: another one, as `bash`, would do nothing and closes the list as before. `*` and `?` may stand anywhere in `resource`.
 
 Rules:
-- `ask` or `deny` that is there and is no list of texts → `deny: ["*"]`, as a malformed `rules` already ends in a denial.
+- `ask` or `deny` that is there and is no list of texts → `*` is added to `deny`, as a malformed `rules` already ends in a denial. The texts in it are kept as they were written.
 - `can_allow_all_commands` looks at `rules` alone, as today.
 - `shell::rule` takes the rules whose action is `shell` or `*`.
 
-- [ ] Tests: `Permissions::read(&p.json()) == p` with both lists; `{"permissions":{"deny":["Bash(rm *)"]}}` comes back out of `json()`; `{"deny":"Bash"}` gives `deny == ["*"]`; the app writes its `settings.json` and `deny` is still in it; the keeper takes rights with both lists; a rule with action `read` no longer closes the whole list; every present test of shell rules passes unchanged.
-- [ ] Run them, see them fail, implement, run both gates, commit "Keep the ask and deny rules of a permission file"
+- [x] Tests: `Permissions::read(&p.json()) == p` with both lists; `{"permissions":{"deny":["Bash(rm *)"]}}` comes back out of `json()`; `{"deny":"Bash"}` gives `deny == ["*"]`; the app writes its `settings.json` and `deny` is still in it; the keeper takes rights with both lists; a rule with action `read` no longer closes the whole list; every present test of shell rules passes unchanged.
+- [x] Run them, see them fail, implement, run both gates, commit "Keep the ask and deny rules of a permission file"
 
 ### Task 3: The grammar and the matching
 

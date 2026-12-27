@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 mod agents;
 mod apps;
 mod permissions;
-pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
+pub use permissions::{ActionRule, Effect as PermissionEffect, PermissionMode, Permissions};
 mod choice;
 mod context;
 pub mod keeper;

@@ -2968,6 +2968,50 @@ fn shell_rules_check_compounds_before_fast_reads_workers_and_grants() {
 }
 
 #[test]
+fn rules_for_other_actions_do_not_decide_on_commands() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    let rules = |rules: Value| {
+        let p = Permissions::read(&json!({"defaultMode":"acceptEdits","permissions":{"rules":rules}}));
+        gate::configure(&t.app, p);
+    };
+    run(async {
+        // a denial about files is no reason to refuse what cannot be taken apart
+        rules(
+            json!([{"action":"read","resource":"*","effect":"deny"},{"action":"*_get","resource":"*","effect":"deny"}]),
+        );
+        answers(&t, &[Allow::Once, Allow::Once]);
+        for (cmd, made_by) in [("touch one", "one"), ("touch \"$(echo two)\"", "two")] {
+            assert_eq!(
+                call(&t.app, json!({"command":cmd})).await.unwrap().ok,
+                Some(true),
+                "{cmd}"
+            );
+            assert!(made(&t, made_by));
+        }
+        // one for every action holds for commands too, and a pattern may have its star anywhere
+        rules(json!([{"action":"*","resource":"touch *","effect":"deny"}]));
+        assert_eq!(
+            call(&t.app, json!({"command":"touch three"})).await.unwrap().text,
+            gate::REFUSED
+        );
+        rules(
+            json!([{"action":"shell","resource":"*","effect":"allow"},{"action":"shell","resource":"touch * -m","effect":"deny"}]),
+        );
+        assert_eq!(
+            call(&t.app, json!({"command":"touch four -m"})).await.unwrap().text,
+            gate::REFUSED
+        );
+        assert_eq!(
+            call(&t.app, json!({"command":"touch five"})).await.unwrap().ok,
+            Some(true)
+        );
+        assert!(!made(&t, "three") && !made(&t, "four") && made(&t, "five"));
+    });
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
 fn critical_and_external_operations_always_need_their_own_decision() {
     use waja_protocol::Permissions;
     let t = begin(vec![], Some(answering));

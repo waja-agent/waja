@@ -72,33 +72,44 @@ impl Effect {
     }
 }
 
+/// What an [`ActionRule`] can be about, beside the tools of apps, `<server>_<tool>`.
+const ACTIONS: [&str; 7] = ["shell", "read", "edit", "webfetch", "websearch", "skill", "subagent"];
+
+/// One rule of a list in which the last match wins.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShellRule {
+pub struct ActionRule {
+    /// One of the actions, the tool of an app, or a pattern.
+    pub action: String,
+    /// `*` stands for any text and `?` for one character.
     pub resource: String,
     pub effect: Effect,
 }
 
-impl ShellRule {
-    fn read(value: &Value) -> Option<Self> {
-        let resource = value["resource"].as_str()?;
+impl ActionRule {
+    /// `None` when it would not do what it says: an action that Waja does not have is no rule.
+    pub fn read(value: &Value) -> Option<Self> {
+        let (action, resource) = (value["action"].as_str()?, value["resource"].as_str()?);
         let effect = match value["effect"].as_str()? {
             "allow" => Effect::Allow,
             "ask" => Effect::Ask,
             "deny" => Effect::Deny,
             _ => return None,
         };
+        let of_app = action.contains('_') && action != "external_directory";
+        let known = ACTIONS.contains(&action) || of_app || action.contains(['*', '?']);
         let prefix = resource.strip_suffix(" *").unwrap_or(resource);
-        if value["action"] != "shell"
-            || prefix.trim().is_empty()
-            || prefix.trim() != prefix
-            || (resource != "*" && prefix.contains(['*', '?']))
-        {
+        if !known || action.contains(char::is_whitespace) || prefix.is_empty() || prefix.trim() != prefix {
             return None;
         }
         Some(Self {
+            action: action.to_owned(),
             resource: resource.to_owned(),
             effect,
         })
+    }
+
+    fn json(&self) -> Value {
+        json!({"action":self.action,"resource":self.resource,"effect":self.effect.name()})
     }
 }
 
@@ -113,7 +124,11 @@ pub struct Permissions {
     pub directories: Vec<String>,
     /// Exact Bash(command) rules, without shell wildcards.
     pub allow: Vec<String>,
-    pub rules: Vec<ShellRule>,
+    /// Rules as Claude Code writes them: `Bash(git push *)`. They are kept as they were written, also one that
+    /// cannot be used, so that the user can be told of it.
+    pub ask: Vec<String>,
+    pub deny: Vec<String>,
+    pub rules: Vec<ActionRule>,
     pub always_ask: bool,
 }
 
@@ -145,6 +160,20 @@ impl Permissions {
                 .map(str::to_owned)
                 .collect()
         };
+        // Never drop a restriction that cannot be read: then everything is denied.
+        let strict = |k: &str| {
+            let Some(value) = p.get(k) else {
+                return (Vec::new(), true);
+            };
+            let items = value.as_array().map_or(&[][..], Vec::as_slice);
+            let texts: Vec<String> = items.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            let whole = value.is_array() && texts.len() == items.len();
+            (texts, whole)
+        };
+        let ((ask, ask_whole), (mut deny, deny_whole)) = (strict("ask"), strict("deny"));
+        if !(ask_whole && deny_whole) {
+            deny.push("*".to_owned());
+        }
         let mut policy = Self {
             mode: match settings.get("defaultMode").or_else(|| p.get("defaultMode")) {
                 None => PermissionMode::Auto,
@@ -159,15 +188,18 @@ impl Permissions {
             allow_all_commands: p["allowAllCommands"] == true,
             directories: list("additionalDirectories"),
             allow: list("allow"),
+            ask,
+            deny,
             always_ask: p["alwaysAsk"] == true,
             rules: match p.get("rules") {
                 None => Vec::new(),
                 // Never drop a malformed restriction while keeping a broad allow.
                 Some(value) => value
                     .as_array()
-                    .and_then(|rules| rules.iter().map(ShellRule::read).collect())
+                    .and_then(|rules| rules.iter().map(ActionRule::read).collect())
                     .unwrap_or_else(|| {
-                        vec![ShellRule {
+                        vec![ActionRule {
+                            action: "shell".to_owned(),
                             resource: "*".to_owned(),
                             effect: Effect::Deny,
                         }]
@@ -205,19 +237,16 @@ impl Permissions {
             p["alwaysAsk"] = json!(true);
         }
         if !self.rules.is_empty() {
-            p["rules"] = Value::Array(
-                self.rules
-                    .iter()
-                    .map(|r| {
-                        json!({
-                            "action":"shell","resource":r.resource,"effect":r.effect.name()
-                        })
-                    })
-                    .collect(),
-            );
+            p["rules"] = self.rules.iter().map(ActionRule::json).collect();
         }
         if !self.allow.is_empty() {
             p["allow"] = json!(self.allow);
+        }
+        if !self.ask.is_empty() {
+            p["ask"] = json!(self.ask);
+        }
+        if !self.deny.is_empty() {
+            p["deny"] = json!(self.deny);
         }
         json!({"defaultMode":self.mode.code(),"permissions":p})
     }
@@ -279,6 +308,85 @@ mod tests {
             assert_eq!(p.mode, if p.enabled(mode) { mode } else { PermissionMode::Manual });
             assert!(p.deny_prompts);
             assert_eq!(Permissions::read(&p.json()), p);
+        }
+    }
+
+    #[test]
+    fn ask_and_deny_are_kept_as_they_were_written() {
+        let lists = json!({"ask":["Bash(git push *)"],"deny":["Bash(rm *)","Read(.env)","no rule at all",""]});
+        let p = Permissions::read(&json!({"defaultMode":"plan","permissions":lists}));
+        assert_eq!(p.ask, ["Bash(git push *)"]);
+        assert_eq!(p.deny, ["Bash(rm *)", "Read(.env)", "no rule at all", ""]);
+        assert_eq!(p.json(), json!({"defaultMode":"plan","permissions":lists}));
+        assert_eq!(Permissions::read(&p.json()), p);
+        assert_eq!(p.argument(), format!("permissions={}", p.json()));
+        // they are looked at before each call, also in Full access
+        assert!(p.can_allow_all_commands());
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_denies_everything() {
+        for (settings, ask, deny) in [
+            (json!({"deny":"Bash"}), vec![] as Vec<&str>, vec!["*"]),
+            (json!({"deny":null}), vec![], vec!["*"]),
+            (json!({"deny":["Bash(rm *)",5]}), vec![], vec!["Bash(rm *)", "*"]),
+            (json!({"ask":{"Bash":true}}), vec![], vec!["*"]),
+            (
+                json!({"ask":["Edit",[]],"deny":["Read"]}),
+                vec!["Edit"],
+                vec!["Read", "*"],
+            ),
+            (json!({"ask":[],"deny":[]}), vec![], vec![]),
+        ] {
+            let p = Permissions::read(&json!({"permissions":settings}));
+            assert_eq!(p.ask, ask, "{settings}");
+            assert_eq!(p.deny, deny, "{settings}");
+            assert_eq!(Permissions::read(&p.json()), p);
+        }
+    }
+
+    #[test]
+    fn rules_are_about_more_than_commands() {
+        let rule = |action: &str, resource: &str| json!({"action":action,"resource":resource,"effect":"deny"});
+        let read = |rule: &Value| Permissions::read(&json!({"permissions":{"rules":[rule]}}));
+        for (action, resource) in [
+            ("shell", "*"),
+            ("shell", "git *"),
+            ("shell", "git * --force"),
+            ("shell", "rm -?f *"),
+            ("read", "src/**"),
+            ("edit", "*.lock"),
+            ("webfetch", "*"),
+            ("websearch", "*"),
+            ("skill", "pdf"),
+            ("subagent", "lead"),
+            ("github_create_issue", "*"),
+            ("github_*", "*"),
+            ("*", "*"),
+        ] {
+            let p = read(&rule(action, resource));
+            let kept = (p.rules[0].action.as_str(), p.rules[0].resource.as_str());
+            assert_eq!(kept, (action, resource));
+            assert_eq!(Permissions::read(&p.json()), p);
+        }
+        for bad in [
+            rule("bash", "*"), // of an earlier opencode: it would do nothing here
+            rule("external_directory", "*"),
+            rule("", "*"),
+            rule("shell read", "*"),
+            rule("shell", ""),
+            rule("shell", " *"),
+            rule("shell", " git"),
+            json!({"action":"shell","resource":"*","effect":"maybe"}),
+            json!({"resource":"*","effect":"deny"}),
+        ] {
+            let p = read(&bad);
+            let closed = (
+                p.rules[0].action.as_str(),
+                p.rules[0].resource.as_str(),
+                p.rules[0].effect,
+            );
+            assert_eq!((p.rules.len(), closed), (1, ("shell", "*", Effect::Deny)), "{bad}");
         }
     }
 }

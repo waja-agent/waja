@@ -2,7 +2,7 @@
 //! This is a conservative check of visible commands, not process isolation.
 use super::{Permissions, Reason, Word, commands, modes::local_edit, own, secret};
 use std::path::{Component, Path, PathBuf};
-use waja_protocol::PermissionEffect as Effect;
+use waja_protocol::{ActionRule, PermissionEffect as Effect};
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) enum Check {
@@ -15,25 +15,48 @@ pub(super) enum Check {
     Deny,
 }
 
+/// Whether the resource of a rule stands for a command. A blank and `*` at its end stand for nothing too.
 fn matches(resource: &str, command: &str) -> bool {
-    resource == "*"
-        || resource == command
-        || resource
-            .strip_suffix(" *")
-            .is_some_and(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|r| r.starts_with(' ')))
+    glob(resource, command) || resource.strip_suffix(" *").is_some_and(|prefix| glob(prefix, command))
+}
+
+/// `*` is any text and `?` one character.
+fn glob(pattern: &str, text: &str) -> bool {
+    let (pattern, text): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut p, mut t) = (0, 0);
+    let mut star = None; // the last `*`, and the text that it stands for ends here
+    while t < text.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, t));
+                p += 1;
+            }
+            Some(&c) if c == '?' || c == text[t] => (p, t) = (p + 1, t + 1),
+            _ => {
+                let Some((at, end)) = star else { return false };
+                star = Some((at, end + 1));
+                (p, t) = (at + 1, end + 1);
+            }
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
+fn about_shell(rule: &ActionRule) -> bool {
+    glob(&rule.action, "shell")
 }
 
 fn rule(p: &Permissions, command: &str) -> Option<Effect> {
     p.rules
         .iter()
         .rev()
-        .find(|r| matches(&r.resource, command))
+        .find(|r| about_shell(r) && matches(&r.resource, command))
         .map(|r| r.effect)
 }
 
 // With deny rules we must not run an operation whose subcommands cannot be checked.
 fn opaque(p: &Permissions, command: &str, required: bool) -> Check {
-    if p.rules.iter().any(|r| r.effect == Effect::Deny) {
+    if p.rules.iter().any(|r| about_shell(r) && r.effect == Effect::Deny) {
         Check::Deny
     } else if required || rule(p, command.trim()) == Some(Effect::Ask) {
         Check::Require(Reason::Review)
@@ -411,6 +434,24 @@ mod tests {
         assert!(matches("git status *", "git status --short"));
         assert!(!matches("git status *", "git statusother"));
         assert!(!matches("pwd", "pwd -P"));
+        for (resource, command, does) in [
+            ("*", "", true),
+            ("*", "rm -rf x", true),
+            ("git * --force", "git push --force", true),
+            ("git * --force", "git push --force origin", false),
+            ("git * --force *", "git push --force", true),
+            ("git * --force *", "git push --force origin", true),
+            ("*rm*", "xargs rm -f", true),
+            ("rm -?f *", "rm -rf x", true),
+            ("rm -?f *", "rm -f x", false),
+            ("ก? *", "กข ค", true),
+            ("git", "git ", false),
+        ] {
+            assert_eq!(matches(resource, command), does, "{resource} for {command:?}");
+        }
+        let long = "a".repeat(20_000);
+        assert!(!matches(&"a*".repeat(40), &format!("b{long}")));
+        assert!(!matches(&format!("{}b", "a*".repeat(40)), &long), "in no time");
         assert!(dynamic(
             "python3",
             &commands("python3 -c 'print(1)'").unwrap()[0].words[1..]

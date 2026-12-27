@@ -367,7 +367,7 @@ The desktop checks every visible shell subcommand, including pipelines and `&&` 
 
 The [scanner](crates/ext/src/gate/shell.rs) checks visible command names and path arguments. It cannot predict what an executable, alias, glob or script will do.
 
-Optional `permissions.rules` entries apply to the `shell` action. Resources are normalized commands, a prefix ending in ` *` (also matches the prefix itself), or `*`. Use narrow patterns. For example:
+Optional `permissions.rules` entries apply to the `shell` action. Resources are normalized commands, in which `*` stands for any text and `?` for one character; a prefix ending in ` *` also matches the prefix itself. Use narrow patterns. For example:
 
 ```json
 {

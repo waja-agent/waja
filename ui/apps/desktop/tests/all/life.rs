@@ -1109,6 +1109,27 @@ fn permission_settings_persist_with_admin_restrictions() {
 }
 
 #[test]
+fn rules_that_the_user_wrote_stay_in_the_settings_file() {
+    let folder = Folder::new();
+    let path = folder.file("permissions.json");
+    let lists = json!({
+        "ask": ["Bash(git push *)"],
+        "deny": ["Bash(rm *)", "Read(.env)"],
+        "rules": [{"action": "read", "resource": "secrets/**", "effect": "deny"}],
+    });
+    let own = |saved: &Value| ["ask", "deny", "rules"].map(|name| saved["permissions"][name].clone());
+    std::fs::write(&path, json!({"defaultMode": "auto", "permissions": lists}).to_string()).unwrap();
+    // as the app does it when anything is changed in its settings
+    let mut prefs = keep::read(&path, "/test");
+    prefs.settings.permissions.mode = waja_protocol::PermissionMode::Manual;
+    keep::write(&path, &prefs).unwrap();
+    let saved: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
+    assert_eq!(saved["defaultMode"], "default");
+    assert_eq!(own(&saved), own(&json!({"permissions": lists})));
+    assert_eq!(keep::read(&path, "/test"), prefs);
+}
+
+#[test]
 fn what_an_earlier_version_kept_becomes_one_of_the_four_modes() {
     use waja_protocol::PermissionMode::{AcceptEdits, Auto, Bypass, Manual};
     let folder = Folder::new();

@@ -84,9 +84,11 @@
           "allowAllCommands":{"type":"boolean","description":"Explicit host consent to unattended commands and file access in Auto and Full access. The desktop app sends it with Full access. Defaults to false. Disabled by policy restrictions. Never accepted from a message or tool."},
           "additionalDirectories":{"type":"array","items":{"type":"string"}},
           "allow":{"type":"array","items":{"type":"string"}},
+          "ask":{"type":"array","items":{"type":"string"},"description":"Rules as Claude Code writes them, e.g. Bash(git push *). A list that cannot be read denies everything."},
+          "deny":{"type":"array","items":{"type":"string"},"description":"As ask."},
           "rules":{"type":"array","items":{"type":"object","required":["action","resource","effect"],"properties":{
-            "action":{"const":"shell"},
-            "resource":{"type":"string","description":"Nonempty command, * or a command prefix ending in space and *."},
+            "action":{"type":"string","description":"One word: shell, read, edit, webfetch, websearch, skill, subagent, <server>_<tool> or a pattern with * and ?."},
+            "resource":{"type":"string","description":"Nonempty. * stands for any text and ? for one character; a space and * at the end also stand for nothing."},
             "effect":{"enum":["allow","ask","deny"]}
           }}},
           "alwaysAsk":{"type":"boolean"}

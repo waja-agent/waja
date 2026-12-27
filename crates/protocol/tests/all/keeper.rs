@@ -165,6 +165,22 @@ fn permissions_that_contradict_themselves_are_sent_as_waja_would_read_them() {
 }
 
 #[test]
+fn the_rules_of_now_hold_for_a_chat_that_was_opened_before() {
+    use waja_protocol::keeper::Rights;
+    let rights = |lists: Value| Rights {
+        every: false,
+        permissions: Permissions::read(&json!({"permissions": lists})),
+    };
+    let had = rights(json!({"deny": ["Bash(rm *)"]}));
+    let now = rights(json!({"ask": ["Edit"], "deny": ["Read(.env)"]}));
+    let narrowed = had.narrowed(&now).permissions;
+    assert_eq!(
+        (narrowed.ask, narrowed.deny),
+        (now.permissions.ask, now.permissions.deny)
+    );
+}
+
+#[test]
 fn a_ceiling_that_is_missing_is_none_and_the_usual_ones_are_told() {
     let usual = KeeperSettings::default();
     assert_eq!(
