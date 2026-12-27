@@ -15,6 +15,7 @@ use waja_core::{App, ui};
 use waja_ext::tools::ipc;
 use waja_util::fs::create_private_dir;
 use waja_util::id::random_hex;
+use waja_util::text::whole;
 use waja_util::{Error, Result};
 
 /// The argument that makes `waja` this server.
@@ -25,6 +26,8 @@ const SOCKET: &str = "gate";
 /// How long whoever knocks has to say what it wants.
 const SOON: Duration = Duration::from_secs(5);
 const SILENT: &str = "Waja did not allow this: its gate cannot be reached";
+const BROKEN: &str =
+    "Waja cannot read this call: half a character is in it, such as one part of an emoji. Write it whole. Nothing ran.";
 
 // ---- the side of the worker ----
 
@@ -123,7 +126,9 @@ pub async fn serve(app: &App, folder: &Path) -> Result<()> {
     ipc::check(folder)?;
     let socket: Rc<Path> = folder.join(SOCKET).into();
     while let Some(line) = ui::read_line(app).await? {
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+        let read = serde_json::from_str::<Value>(&line);
+        let is_broken = read.is_err();
+        let Ok(message) = read.or_else(|_| serde_json::from_str(&whole(&line))) else {
             continue;
         };
         let Some(id) = message.get("id").filter(|id| !id.is_null()).cloned() else {
@@ -142,6 +147,10 @@ pub async fn serve(app: &App, folder: &Path) -> Result<()> {
                 "description": "Asks Waja whether a tool may run",
                 "inputSchema": {"type": "object"},
             }]}),
+            Some("tools/call") if params["name"] == TOOL && is_broken => {
+                let verdict = json!({"behavior": "deny", "message": BROKEN});
+                json!({"content": [{"type": "text", "text": verdict.to_string()}]})
+            }
             Some("tools/call") if params["name"] == TOOL => {
                 let (app, socket) = (app.rc(), socket.clone());
                 let asks = params["arguments"].clone();

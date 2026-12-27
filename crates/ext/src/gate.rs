@@ -600,7 +600,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
     };
     // these put a command of their own in the place of one, or tell of tools that only Waja's agents have
     let automatic_tools = !call.foreign && automatic_tools(app);
-    let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from));
+    let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from)).digging(call.foreign);
     let permissions = state.permissions.borrow().clone();
     // a policy tells by itself that every call is asked for
     let approve = permissions.as_ref().map_or(approve, |_| Approve::Changes);
@@ -1112,7 +1112,7 @@ fn ground(text: &str, place: &Place) -> Option<Reason> {
             }
             // the settings and hooks of another repository may name programs of their own
             Some("git") => place.is_the_chats(),
-            Some("grep") if words.iter().any(|word| roams(&word.text)) => {
+            Some("grep") if words.iter().any(|word| roams(&word.text)) || place.digs(&named(&words[1..])) => {
                 finds_no_secret(&words[1..], &place, &mut left)
             }
             _ => true,
@@ -1326,6 +1326,11 @@ fn paths(words: &[Word]) -> Option<Vec<&str>> {
         }
     }
     Some(named.split_off(named.len().min(usize::from(!pattern))))
+}
+
+/// The same, with every word that may be a path when nobody can tell.
+fn named(words: &[Word]) -> Vec<&str> {
+    paths(words).unwrap_or_else(|| words.iter().map(|word| word.text.as_str()).collect())
 }
 
 /// Whether a path may lead out of this folder.

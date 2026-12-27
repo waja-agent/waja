@@ -1,11 +1,11 @@
 //! A supervised line-oriented subprocess. Never inherit a terminal or a different environment.
 use crate::{Error, Result};
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid};
 use std::cell::RefCell;
 use std::path::Path;
 use std::process::Stdio;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
@@ -71,6 +71,8 @@ impl Pipe {
 /// How long a [`Tended`] program has to end after it was interrupted, and after it was told to end.
 const INTERRUPTED: Duration = Duration::from_millis(1500);
 const TOLD: Duration = Duration::from_millis(500);
+/// How long to wait until it is looked at again.
+const LOOK: Duration = Duration::from_millis(10);
 /// How much of its standard error is kept.
 const COMPLAINT: usize = 600;
 
@@ -84,8 +86,6 @@ pub struct Tended {
     errors: Rc<RefCell<Vec<u8>>>,
     /// Reads them.
     hears: JoinHandle<()>,
-    /// Whether it had its time to end.
-    stopped: bool,
 }
 
 impl Tended {
@@ -120,7 +120,6 @@ impl Tended {
             lines,
             errors,
             hears,
-            stopped: false,
         })
     }
 
@@ -137,12 +136,16 @@ impl Tended {
         Ok(self.lines.next_line().await?)
     }
 
-    /// How it ended, once its output is closed, with the beginning of what it complained of.
+    /// How it ended, once its output is closed, with the beginning of what it complained of. What it has
+    /// started ends with it.
     pub async fn ended(&mut self) -> String {
-        let status = match tokio::time::timeout(TOLD, self.child.wait()).await {
-            Ok(Ok(status)) => status.to_string(),
-            _ => "its output is closed".into(),
-        };
+        let mut status = "its output is closed".to_string();
+        if self.ends_within(TOLD).await {
+            self.signal_all(Signal::KILL);
+            if let Ok(ended) = self.child.wait().await {
+                status = ended.to_string();
+            }
+        }
         let _ = tokio::time::timeout(TOLD, &mut self.hears).await; // its last words may still be on their way
         let errors = String::from_utf8_lossy(&self.errors.borrow()).trim().to_string();
         if errors.is_empty() {
@@ -152,20 +155,44 @@ impl Tended {
         }
     }
 
-    /// Ends it, within two seconds.
+    /// Ends it and all that it has started, within two seconds.
     pub async fn stop(mut self) {
         self.signal(Signal::INT);
-        if tokio::time::timeout(INTERRUPTED, self.child.wait()).await.is_err() {
+        if !self.ends_within(INTERRUPTED).await {
             self.signal(Signal::TERM);
-            let _ = tokio::time::timeout(TOLD, self.child.wait()).await;
+            self.ends_within(TOLD).await;
         }
-        self.stopped = true; // what is left of it is killed
+        self.signal_all(Signal::KILL);
+        let _ = self.child.wait().await;
+    }
+
+    /// Whether it ends in this time. It is not reaped, so its number stays its own and that of its group.
+    async fn ends_within(&self, time: Duration) -> bool {
+        let until = Instant::now() + time;
+        while let Some(pid) = self.pid() {
+            let looks = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+            if !matches!(waitid(WaitId::Pid(pid), looks), Ok(None)) {
+                break;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+        true
     }
 
     /// Tells the program itself, as long as it runs.
     fn signal(&self, signal: Signal) {
         if let Some(pid) = self.pid() {
             let _ = kill_process(pid, signal);
+        }
+    }
+
+    /// Tells it and all that it has started, but for what has a group of its own.
+    fn signal_all(&self, signal: Signal) {
+        if let Some(pid) = self.pid() {
+            let _ = kill_process_group(pid, signal);
         }
     }
 
@@ -177,14 +204,7 @@ impl Tended {
 
 impl Drop for Tended {
     fn drop(&mut self) {
-        let Some(pid) = self.pid() else {
-            return;
-        };
-        let _ = if self.stopped {
-            kill_process_group(pid, Signal::KILL)
-        } else {
-            kill_process(pid, Signal::TERM) // nobody can wait for it any more
-        };
+        self.signal_all(Signal::TERM); // nobody can wait for it any more
     }
 }
 

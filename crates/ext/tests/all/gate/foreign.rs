@@ -29,6 +29,14 @@ fn world(mode: PermissionMode) -> T {
         ".git/config",
         ".github/ci.yml",
         "auth/credentials.json",
+        "web/.env.local",
+        "rails/credentials.yml",
+        "k/.kube/prod.yaml",
+        ".npmrc",
+        "repo/.git/config",
+        "tools/.dev.vars",
+        "tools/run.sh",
+        "real/x/y/z.txt",
     ] {
         put(cwd.join(name));
     }
@@ -40,7 +48,8 @@ fn world(mode: PermissionMode) -> T {
     symlink(home.join("notes"), cwd.join("away")).unwrap();
     symlink("conf/.env", cwd.join("plain.txt")).unwrap();
     symlink(home.join(".ssh/new"), cwd.join("later.txt")).unwrap();
-    fs::hard_link(cwd.join("conf/.env"), cwd.join("twin.txt")).unwrap();
+    symlink("real/x/y", cwd.join("link")).unwrap();
+    fs::hard_link(cwd.join("docs/note.md"), cwd.join("twin.txt")).unwrap();
     gate::configure(
         &t.app,
         Permissions {
@@ -94,6 +103,9 @@ fn what_reads_in_the_project_runs() {
         ("grep", json!({"path": "src", "pattern": "KEY"})),
         ("grep", json!({"pattern": "KEY", "include": "*.rs"})),
         ("grep", json!({"pattern": "KEY", "include": "*.rs, *.md"})),
+        ("grep", json!({"pattern": "KEY", "include": "src/**/*.{rs,toml}"})),
+        ("grep", json!({"pattern": "KEY", "type": "rust"})),
+        ("grep", json!({"pattern": "KEY", "include": "*.toml"})),
         ("grep", json!({"path": "src/a.rs", "pattern": "KEY"})),
         ("terminal", json!({"command": "cat src/a.rs"})),
         ("terminal", json!({"command": "cd src && ls -la"})),
@@ -116,16 +128,15 @@ fn whatever_may_show_a_key_is_asked_for() {
         ("edit", json!({"path": "conf/.env", "old_text": "a", "new_text": "b"})),
         ("write", json!({"path": "conf/.env.local", "content": "x"})),
         ("write", json!({"path": "later.txt", "content": "x"})),
-        ("grep", json!({"pattern": "KEY"})),
-        ("grep", json!({"path": "conf", "pattern": "KEY"})),
         ("grep", json!({"path": "conf/.env", "pattern": "KEY"})),
-        ("grep", json!({"pattern": "KEY", "include": "*"})),
-        ("grep", json!({"pattern": "KEY", "include": "!*.rs"})),
         ("grep", json!({"pattern": "KEY", "include": "*.rs .env"})),
         ("grep", json!({"pattern": "KEY", "include": "*.rs,*.env"})),
         ("grep", json!({"pattern": "KEY", "include": "*.{rs,env}"})),
         ("grep", json!({"pattern": "KEY", "include": "*.json"})),
         ("grep", json!({"pattern": "KEY", "include": "*.npmrc"})),
+        ("grep", json!({"pattern": "KEY", "include": "*.local"})),
+        ("grep", json!({"pattern": "KEY", "include": "*.YML"})),
+        ("grep", json!({"pattern": "KEY", "path": "k", "include": "*.yaml"})),
         ("glob", json!({"pattern": "~/.ssh/*"})),
         ("terminal", json!({"command": "cat conf/.env"})),
         ("terminal", json!({"command": "cat plain.txt"})),
@@ -165,8 +176,6 @@ fn a_change_is_the_mode_s_to_decide() {
         ),
         (edit("~/.zshrc"), Reason::Critical, [ASKS, ASKS, ASKS, NO, NO]),
         (write(".github/ci.yml"), Reason::Review, [ASKS, ASKS, ASKS, NO, NO]),
-        // the same file has another name, and that one tells
-        (edit("twin.txt"), Reason::Review, [ASKS, ASKS, ASKS, NO, NO]),
         // outside
         (write("../beside.txt"), Reason::External, [ASKS, ASKS, RUNS, NO, NO]),
         (edit("away/a.txt"), Reason::External, [ASKS, ASKS, RUNS, NO, NO]),
@@ -185,7 +194,7 @@ fn a_read_outside_or_of_what_is_hidden_is_asked_for() {
         ("read", json!({"path": "../x"}), Reason::External),
         ("glob", json!({"pattern": "/etc/*"}), Reason::External),
         ("glob", json!({"path": "/etc", "pattern": "*"}), Reason::External),
-        ("glob", json!({"pattern": "../*"}), Reason::External),
+        ("glob", json!({"pattern": "../*"}), Reason::Secret),
         ("glob", json!({"pattern": "*/../../*"}), Reason::Review),
         ("glob", json!({"pattern": "{/etc,src}/*"}), Reason::Review),
         ("grep", json!({"path": "away", "pattern": "x"}), Reason::External),
@@ -226,8 +235,13 @@ fn what_is_waja_s_own_is_out_of_reach() {
             assert_eq!(judged(&t, tool, args.clone()), (NO, None), "{mode:?} {tool} {args}");
         }
         // neither does a search that begins above it, whatever it looks for
-        let above = json!({"path": home.parent().unwrap(), "pattern": "x", "include": "*.md"});
-        assert_eq!(judged(&t, "grep", above), (ASKS, Some(Reason::Secret)), "{mode:?}");
+        for (tool, pattern) in [("grep", "x"), ("glob", "**/*")] {
+            let above = json!({"path": home.parent().unwrap(), "pattern": pattern, "include": "*.md"});
+            assert_eq!(judged(&t, tool, above), (ASKS, Some(Reason::Secret)), "{mode:?} {tool}");
+        }
+        // nor by the number that macOS has for each file
+        let number = json!({"path": "/.vol/1/2"});
+        assert_eq!(judged(&t, "read", number), (NO, None), "{mode:?}");
         let on = json!({"command": "waja claude on"});
         assert_eq!(judged(&t, "terminal", on), (ASKS, Some(Reason::Critical)), "{mode:?}");
         chat::end(&t.app).unwrap();
@@ -304,7 +318,7 @@ fn an_agent_that_only_reads_changes_nothing() {
 }
 
 #[test]
-fn a_search_through_more_than_anyone_can_look_at_is_asked_for() {
+fn a_search_through_more_than_anyone_can_look_at_does_not_run() {
     let t = world(Manual);
     let many = t.app.cwd().join("many");
     for folder in 0..21 {
@@ -315,7 +329,115 @@ fn a_search_through_more_than_anyone_can_look_at_is_asked_for() {
         }
     }
     let through = |include: Value| judged(&t, "grep", json!({"path": "many", "pattern": "x", "include": include}));
-    assert_eq!(through(json!("")), (ASKS, Some(Reason::Review)));
+    assert_eq!(through(json!("")), (NO, None));
+    assert_eq!(through(json!("*.conf")), (NO, None));
     assert_eq!(through(json!("*.rs")), (RUNS, None));
+    chat::end(&t.app).unwrap();
+}
+
+/// It costs the user no question: the model looks for less.
+#[test]
+fn a_search_that_only_happens_to_meet_keys_is_told_to_look_for_less() {
+    for args in [
+        json!({"pattern": "KEY"}),
+        json!({"path": "conf", "pattern": "KEY"}),
+        json!({"pattern": "KEY", "type": "yaml"}),
+        json!({"pattern": "KEY", "include": "*"}),
+        json!({"pattern": "KEY", "include": "!*.rs"}),
+        json!({"pattern": "KEY", "include": "credentials*"}),
+    ] {
+        assert_eq!(in_modes("grep", args.clone()), [NO; 5], "{args}");
+        let t = world(Bypass);
+        assert_eq!(judged(&t, "grep", args.clone()), (NO, None), "{args}");
+        let why = run(gate::foreign(&t.app, None, "grep", object(args))).unwrap().unwrap();
+        assert!(why.contains("Give glob with the extension"), "{why}");
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn a_search_is_asked_for_when_it_meets_what_is_hidden() {
+    for (args, reason, outcomes) in [
+        (
+            json!({"path": "tools", "pattern": "KEY"}),
+            Reason::Change,
+            [ASKS, ASKS, RUNS, NO, NO],
+        ),
+        (
+            json!({"path": "tools", "pattern": "KEY", "include": "*.vars"}),
+            Reason::Change,
+            [ASKS, ASKS, RUNS, NO, NO],
+        ),
+        // a filter that takes everything in brings back what the search leaves out
+        (
+            json!({"path": "repo", "pattern": "KEY", "include": "*"}),
+            Reason::Critical,
+            [ASKS, ASKS, ASKS, NO, NO],
+        ),
+    ] {
+        assert_eq!(why("grep", args.clone()), Some(reason), "{args}");
+        assert_eq!(in_modes("grep", args.clone()), outcomes, "{args}");
+    }
+    assert_eq!(
+        in_modes("grep", json!({"path": "tools", "pattern": "KEY", "include": "*.sh"})),
+        [RUNS; 5]
+    );
+    assert_eq!(in_modes("grep", json!({"path": "repo", "pattern": "KEY"})), [RUNS; 5]);
+}
+
+/// The model of Auto would see its harmless name alone.
+#[test]
+fn a_file_with_another_name_is_not_written() {
+    let args = json!({"path": "twin.txt", "old_text": "a", "new_text": "b"});
+    assert_eq!(in_modes("edit", args), [NO; 5]);
+}
+
+/// The text of a path and the system lead elsewhere from there.
+#[test]
+fn nothing_goes_back_behind_a_link() {
+    for (tool, args) in [
+        ("read", json!({"path": "link/../../../beside.txt"})),
+        ("write", json!({"path": "link/../../beside.txt", "content": "x"})),
+        ("glob", json!({"path": "link/../..", "pattern": "*"})),
+        ("grep", json!({"path": "link/../..", "pattern": "x", "include": "*.rs"})),
+    ] {
+        assert_eq!(in_modes(tool, args.clone()), [NO; 5], "{tool} {args}");
+    }
+}
+
+/// In the shell of such a program `grep` may go through a folder by itself, and read what is hidden.
+#[test]
+fn a_grep_of_a_folder_is_a_search_through_it() {
+    let command = |command: &str| ("terminal", json!({"command": command}));
+    for text in ["grep KEY web", "grep -n KEY .", "cd web && grep KEY ."] {
+        let (tool, args) = command(text);
+        assert_eq!(why(tool, args), Some(Reason::Change), "{text}");
+    }
+    for text in ["grep KEY src", "grep KEY src/a.rs", "cat src/a.rs | grep src"] {
+        let (tool, args) = command(text);
+        assert_eq!(in_modes(tool, args), [RUNS; 5], "{text}");
+    }
+}
+
+/// Such an agent has no other way to what the user is asked for elsewhere.
+#[test]
+fn without_a_gate_an_agent_that_only_reads_gets_what_is_free_to_all() {
+    let t = world(Manual);
+    gate::set(&t.app, None);
+    let own = json!({"path": t.app.home().join("mcp-auth/notion.json")});
+    assert_eq!(judged(&t, "read", own.clone()), (NO, None));
+    assert_eq!(judged(&t, "read", json!({"path": "conf/.env"})), (RUNS, None));
+    agent(&t, "mine", json!({"v": 1, "name": "mine", "files": "read"}));
+    agents::bind(&t.app, "mine", &[]).unwrap();
+    for (tool, args, outcome) in [
+        ("read", own, NO),
+        ("read", json!({"path": "conf/.env"}), NO),
+        ("read", json!({"path": "~/.ssh/config"}), NO),
+        ("grep", json!({"path": "~", "pattern": "KEY"}), NO),
+        ("read", json!({"path": "src/a.rs"}), RUNS),
+        ("grep", json!({"pattern": "KEY", "include": "*.rs"}), RUNS),
+    ] {
+        assert_eq!(judged(&t, tool, args.clone()), (outcome, None), "{tool} {args}");
+    }
     chat::end(&t.app).unwrap();
 }

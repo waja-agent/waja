@@ -118,7 +118,7 @@ fn its_tools_are_judged_as_those_of_waja() {
             "Grep",
             json!({"pattern": "x", "glob": "*.rs", "type": "rust", "-n": true, "output_mode": "content"}),
             "grep",
-            json!({"pattern": "x", "include": "*.rs"}),
+            json!({"pattern": "x", "include": "*.rs", "type": "rust"}),
         ),
         (
             "Glob",
@@ -173,4 +173,24 @@ fn what_is_not_known_is_refused_by_name() {
         let why = asks(tool, input.clone()).unwrap_err();
         assert!(why.contains(says), "{tool} {input}: {why}");
     }
+}
+
+/// Claude Code takes them off, so it would open another file than the one that was judged.
+#[test]
+fn a_path_with_blanks_at_its_ends_is_refused() {
+    for name in [" conf", "conf ", "\u{a0}conf", "conf\u{feff}", "\tconf", "co\nnf", " "] {
+        for (tool, input) in [
+            ("Read", json!({"file_path": name})),
+            ("Write", json!({"file_path": name, "content": "x"})),
+            ("Grep", json!({"pattern": "x", "path": name})),
+            ("Glob", json!({"pattern": "*", "path": name})),
+            ("Glob", json!({"pattern": name})),
+        ] {
+            assert!(
+                asks(tool, input).unwrap_err().contains("has a blank"),
+                "{tool} {name:?}"
+            );
+        }
+    }
+    assert!(asks("Grep", json!({"pattern": " x ", "path": "a b"})).is_ok());
 }

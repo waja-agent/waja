@@ -8,6 +8,11 @@ use crate::gate::secret;
 /// Hidden files that hold no keys and lie about in many folders.
 const HARMLESS: &[&str] = &[".gitignore", ".gitkeep", ".gitattributes", ".editorconfig", ".DS_Store"];
 
+/// Whether a hidden file of this name is one of those.
+pub(crate) fn is_harmless(name: &str) -> bool {
+    HARMLESS.contains(&name)
+}
+
 /// Where a command runs. All folders are as the system knows them, without links.
 #[derive(Clone, Debug)]
 pub struct Place {
@@ -17,6 +22,9 @@ pub struct Place {
     now: Option<PathBuf>,
     /// What `~` stands for.
     home: Option<PathBuf>,
+    /// Whether `grep` may go through a folder that it is given without an option for it, as in the shell of
+    /// another program.
+    digs: bool,
 }
 
 impl Place {
@@ -25,7 +33,18 @@ impl Place {
             chat: chat.canonicalize().unwrap_or_else(|_| chat.to_path_buf()),
             now: now.and_then(|now| folder(&now)),
             home,
+            digs: false,
         }
+    }
+
+    pub(crate) fn digging(self, digs: bool) -> Place {
+        Place { digs, ..self }
+    }
+
+    /// Whether `grep` goes through one of these by itself.
+    pub(crate) fn digs(&self, names: &[&str]) -> bool {
+        let is_folder = |name: &&str| self.at(name, true).is_some_and(|path| path.is_dir());
+        self.digs && names.iter().any(is_folder)
     }
 
     /// The same after a `cd` that surely runs; `tilde` tells whether the shell puts the home in place
@@ -108,7 +127,7 @@ impl Place {
                 if goes_on && without.contains(&name.as_ref()) {
                     continue;
                 }
-                if secret(&name) || name.starts_with('.') && !HARMLESS.contains(&name.as_ref()) {
+                if secret(&name) || name.starts_with('.') && !is_harmless(&name) {
                     return false;
                 }
                 if goes_on {

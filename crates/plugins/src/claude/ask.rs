@@ -95,8 +95,16 @@ pub fn translate(tool: &str, input: &Settings) -> Result<(&'static str, Settings
             "replace_all": input.get("replace_all") == Some(&Value::Bool(true)),
         })),
         "Write" => object(json!({"path": path(text("file_path")?)?, "content": text("content")?})),
-        "Grep" => object(json!({"pattern": text("pattern")?, "path": text("path")?, "include": text("glob")?})),
-        _ => object(json!({"pattern": text("pattern")?, "path": text("path")?})),
+        "Grep" => object(json!({
+            "pattern": text("pattern")?,
+            "path": whole("path", text("path")?)?,
+            "include": text("glob")?,
+            "type": text("type")?,
+        })),
+        _ => object(json!({
+            "pattern": whole("pattern", text("pattern")?)?,
+            "path": whole("path", text("path")?)?,
+        })),
     };
     let own = match known.name {
         "Read" => "read",
@@ -109,9 +117,21 @@ pub fn translate(tool: &str, input: &Settings) -> Result<(&'static str, Settings
 }
 
 fn path(name: &str) -> Result<&str, String> {
-    Some(name)
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| "file_path is empty".into())
+    if name.is_empty() {
+        return Err("file_path is empty".into());
+    }
+    whole("file_path", name)
+}
+
+/// A path that means the same to Claude Code, which takes the blanks off its ends.
+fn whole<'a>(field: &str, name: &'a str) -> Result<&'a str, String> {
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    if name.starts_with(blank) || name.ends_with(blank) || name.contains(char::is_control) {
+        return Err(format!(
+            "{field} has a blank at an end, or a character that cannot be seen. Leave it out"
+        ));
+    }
+    Ok(name)
 }
 
 /// Without what was left empty, as the cards show each of them.
@@ -119,6 +139,8 @@ fn object(value: Value) -> Settings {
     let Value::Object(mut args) = value else {
         return Settings::new();
     };
-    args.retain(|name, value| !(matches!(name.as_str(), "path" | "include") && *value == "" || *value == false));
+    args.retain(|name, value| {
+        !(matches!(name.as_str(), "path" | "include" | "type") && *value == "" || *value == false)
+    });
     args
 }

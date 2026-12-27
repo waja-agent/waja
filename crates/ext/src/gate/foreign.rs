@@ -5,19 +5,39 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use waja_core::App;
 use waja_core::config::Settings;
 use waja_protocol::Permissions;
 use waja_util::{Error, Result};
 
-use super::{Case, Reason, check, hidden, own, shell, string, told};
-use crate::agents;
+use super::{Case, Reason, State, check, hidden, open, own, shell, string};
 use crate::tools::{self, Step, ToolResult};
+use crate::{agents, ground};
 
 /// How many names a search may have ahead of it until nobody looks at them all.
 const MOST: usize = 20_000;
+
+/// The endings of code and prose, which hold no keys as far as their names tell.
+const PLAIN: [&str; 34] = [
+    "rs", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte", "py", "pyi", "go", "swift", "kt",
+    "java", "scala", "c", "h", "cc", "cpp", "hpp", "m", "cs", "rb", "php", "ex", "exs", "css", "scss", "html", "md",
+    "sql",
+];
+
+/// The kinds of files that a search knows by a name, and the endings of all that belong to them.
+const KINDS: [(&str, &[&str]); 6] = [
+    ("rust", &["rs"]),
+    ("ts", &["ts", "tsx", "mts", "cts"]),
+    ("js", &["js", "jsx", "mjs", "cjs", "vue"]),
+    ("py", &["py", "pyi"]),
+    ("go", &["go"]),
+    ("swift", &["swift"]),
+];
+
+/// For a search that may show keys though nobody looks for them. It costs the user no question.
+const NARROWER: &str = "This search may meet files with keys, or too many to tell. Give glob with the extension of the files you look for, such as *.rs, or a folder without such files";
 
 /// What begins a pattern in a path.
 const WILD: [char; 6] = ['*', '?', '[', '{', '!', '('];
@@ -38,6 +58,12 @@ pub async fn foreign(app: &App, step: Option<Step>, tool: &str, args: Settings) 
     }
     if !READS.contains(&tool) && agents::reads_only(app)? {
         return Ok(Some("This agent may only read files. Nothing ran.".into()));
+    }
+    if is_file_tool(tool)
+        && !judges(app)
+        && let Some(why) = unasked(app, tool, &args)?
+    {
+        return Ok(Some(why));
     }
     let mut case = Case {
         args: (tool.to_string(), args.clone()),
@@ -63,6 +89,34 @@ pub async fn foreign(app: &App, step: Option<Step>, tool: &str, args: Settings) 
     })
 }
 
+/// Whether the gate has a word in what happens.
+fn judges(app: &App) -> bool {
+    let state = app.state::<State>();
+    let permissions = state.permissions.borrow();
+    state.approve.get().is_some() && !permissions.as_ref().is_some_and(|p| open(app, &state, p))
+}
+
+/// Why a file tool does not run where nobody is asked: the files of Waja are out of reach there too, and an
+/// agent that only reads has no other way to what is behind a question.
+fn unasked(app: &App, tool: &str, args: &Settings) -> Result<Option<String>> {
+    let reads_only = app.state::<State>().approve.get().is_none() && agents::reads_only(app)?;
+    let root = app.cwd().canonicalize()?;
+    let (named, _) = target(app, &root, tool, args);
+    if own::Own::new(app).reached(&root, &named) {
+        return Ok(Some(format!("{OWN}. Nothing ran.")));
+    }
+    Ok(match way(app, None, tool, args) {
+        _ if !reads_only => None,
+        Err(why) => Some(format!("{why}. Nothing ran.")),
+        Ok(Way { reason: Some(_), .. }) => Some(
+            "This agent may only read what lies in its folder, is not hidden and holds no keys. Nothing ran.".into(),
+        ),
+        Ok(_) => None,
+    })
+}
+
+const OWN: &str = "This is a file of Waja itself";
+
 /// Where a file tool of another program goes to.
 pub(super) struct Way {
     /// Why that has to be asked for, whatever the tool does there.
@@ -74,14 +128,16 @@ pub(super) struct Way {
 /// Judges the path of a call by where it leads. What is Waja's own is an error, as for its own tools.
 pub(super) fn way(app: &App, policy: Option<&Permissions>, tool: &str, args: &Settings) -> Result<Way> {
     let root = app.cwd().canonicalize()?;
-    let named = place(app, &root, &string(args, "path"));
-    let (named, open) = match tool {
-        "glob" => behind(app, &named, &string(args, "pattern")),
-        _ => (named, false),
-    };
+    let (named, open) = target(app, &root, tool, args);
     let own = own::Own::new(app);
     if own.reached(&root, &named) {
-        return Err(Error::Runtime("This is a file of Waja itself".into()));
+        return Err(Error::Runtime(OWN.into()));
+    }
+    // a program may take the `..` out of the text ahead of any link, and the system does it behind
+    if named.components().any(|part| part == Component::ParentDir) && own::leads(&named) != own::leads(&plain(&named)) {
+        return Err(Error::Runtime(
+            "Nobody can tell where a path leads that goes back behind a link. Write it without ..".into(),
+        ));
     }
     let Some(real) = own::leads(&named) else {
         return Ok(Way {
@@ -101,19 +157,31 @@ pub(super) fn way(app: &App, policy: Option<&Permissions>, tool: &str, args: &Se
     let below = base.as_deref().and_then(|base| real.strip_prefix(base).ok());
     let below = below.unwrap_or(&real).to_string_lossy().into_owned();
     let writes = WRITES.contains(&tool);
+    if writes && linked(&real) {
+        return Err(Error::Runtime(
+            "This file has another name somewhere, by a hard link".into(),
+        ));
+    }
+    let named = shell::protected(&below);
     let meets = match tool {
         // its own folder, where the keys of the apps lie
-        "grep" if own.lies_in(&real) => Some(Reason::Secret),
-        "grep" if !narrow(&string(args, "include")) => sweep(&real, &below),
+        "grep" | "glob" if own.lies_in(&real) => Some(Reason::Secret),
+        "grep" if named != Some(Reason::Secret) => {
+            let filter = Filter::of(args);
+            let met = sweep(&real, &below, &filter);
+            let asked_for = matches!(filter, Filter::Endings(_));
+            if met.unsure && !filter.is_plain() || met.reason == Some(Reason::Secret) && !asked_for {
+                return Err(Error::Runtime(NARROWER.into()));
+            }
+            met.reason
+        }
         _ => None,
     };
-    let reason = shell::protected(&below)
+    let reason = named
         .or(meets.filter(|reason| *reason == Reason::Secret))
         .or(base.is_none().then_some(Reason::External))
         .or(meets)
         .or(open.then_some(Reason::Review))
-        // another name of the same file may be anywhere
-        .or((writes && linked(&real)).then_some(Reason::Review))
         .or(hidden(&below).then_some(if writes { Reason::Review } else { Reason::Change }));
     let shown = string(args, "path");
     let leads = if real == Path::new(&shown) || real == root.join(&shown) {
@@ -122,6 +190,30 @@ pub(super) fn way(app: &App, policy: Option<&Permissions>, tool: &str, args: &Se
         vec![real]
     };
     Ok(Way { reason, leads })
+}
+
+/// What a call names: the path, or the folder that its pattern looks in, and whether the pattern may leave that
+/// again.
+fn target(app: &App, root: &Path, tool: &str, args: &Settings) -> (PathBuf, bool) {
+    let named = place(app, root, &string(args, "path"));
+    match tool {
+        "glob" => behind(app, &named, &string(args, "pattern")),
+        _ => (named, false),
+    }
+}
+
+/// A path without its `..`, by its text alone.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
 }
 
 /// A path as the program takes it: `~` is the home of the user, and without one it is the folder of the work.
@@ -146,55 +238,136 @@ fn behind(app: &App, folder: &Path, pattern: &str) -> (PathBuf, bool) {
     (place(app, folder, ahead), open)
 }
 
-/// Whether a filter of a search leaves only files whose names tell that they hold no keys. The program takes it
-/// for several filters where there is a blank or a comma, and for the opposite behind a `!`.
-fn narrow(filter: &str) -> bool {
-    let mut parts = filter
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|part| !part.is_empty())
-        .peekable();
-    let plain = |part: &str| {
-        part.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '*' | '.' | '_' | '-' | '/'))
-    };
-    // `*.npmrc` stands for `.npmrc` too, and many a program keeps its keys in some `.json`
-    let ends = |part: &str| {
-        let end = part.rsplit('.').next().unwrap_or_default().to_lowercase();
-        end != "json" && shell::protected(&format!(".{end}")).is_none()
-    };
-    parts.peek().is_some() && parts.all(|part| plain(part) && !hidden(part) && told(part) && ends(part))
+/// What a filter leaves of the files that a search comes upon.
+enum Filter {
+    /// All of them, but for those that Git ignores and for what is in `.git`.
+    All,
+    /// Nobody can tell. It may bring back what the search would leave out.
+    Unknown,
+    /// Files with these endings, in small letters. Those that Git ignores are among them.
+    Endings(Vec<String>),
 }
 
-/// Why a search through the files at `path`, whose way is `below`, has to be asked for: it meets one that may
-/// hold keys, or there are too many to tell. It follows no link, and does not look into what Git keeps.
-fn sweep(path: &Path, below: &str) -> Option<Reason> {
+impl Filter {
+    /// The program takes a filter for several where there is a blank or a comma, and for the opposite behind
+    /// a `!`.
+    fn of(args: &Settings) -> Filter {
+        let (names, kind) = (string(args, "include"), string(args, "type"));
+        if names.trim().is_empty() {
+            let kind = KINDS.iter().find(|(name, _)| *name == kind);
+            return kind.map_or(Filter::All, |(_, endings)| {
+                Filter::Endings(endings.iter().map(|ending| ending.to_string()).collect())
+            });
+        }
+        let mut endings = vec![];
+        for part in parts(&names).filter(|part| !part.is_empty()) {
+            match ends(part) {
+                Some(more) => endings.extend(more),
+                None => return Filter::Unknown,
+            }
+        }
+        Filter::Endings(endings)
+    }
+
+    /// Whether a file of this name may be left.
+    fn leaves(&self, name: &str) -> bool {
+        match (self, name.rsplit_once('.')) {
+            (Filter::Endings(endings), Some((_, ending))) => endings.contains(&ending.to_lowercase()),
+            (Filter::Endings(_), None) => false,
+            _ => true,
+        }
+    }
+
+    /// Whether the names of all that is left tell that it is code or prose.
+    fn is_plain(&self) -> bool {
+        matches!(self, Filter::Endings(all) if all.iter().all(|ending| PLAIN.contains(&ending.as_str())))
+    }
+}
+
+/// The parts of a filter. A comma in braces parts nothing.
+fn parts(filter: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0_usize;
+    filter.split(move |c: char| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        c.is_whitespace() || c == ',' && depth == 0
+    })
+}
+
+/// The endings of the files that `*.rs` or `src/**/*.{ts,tsx}` stands for; `None` when it does not tell.
+fn ends(part: &str) -> Option<Vec<String>> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '*' | '.' | '_' | '-' | '/');
+    let (head, last) = part.rsplit_once('.')?;
+    let list = last.strip_prefix('{').and_then(|list| list.strip_suffix('}'));
+    let endings: Vec<&str> = list.unwrap_or(last).split(',').collect();
+    let tells = |ending: &&str| !ending.is_empty() && ending.chars().all(|c| c.is_ascii_alphanumeric());
+    let all = head.chars().all(plain) && endings.iter().all(tells);
+    all.then(|| endings.iter().map(|ending| ending.to_lowercase()).collect())
+}
+
+/// What a search meets, by the names alone.
+#[derive(Default)]
+struct Met {
+    reason: Option<Reason>,
+    /// Whether there is too much to tell.
+    unsure: bool,
+}
+
+/// Looks for what makes a search through the files at `path`, whose way is `below`, worth a question. It
+/// follows no link.
+fn sweep(path: &Path, below: &str, filter: &Filter) -> Met {
     let mut left = MOST;
     let mut folders = vec![(path.to_path_buf(), PathBuf::from(below))];
-    let mut unknown = false;
+    let mut met = Met::default();
     while let Some((folder, way)) = folders.pop() {
         if !folder.is_dir() {
             continue; // a file that was named
         }
         let Ok(entries) = fs::read_dir(&folder) else {
-            unknown = true;
+            met.unsure = true;
             continue;
         };
         for entry in entries {
             left = left.saturating_sub(1);
             let Some(entry) = entry.ok().filter(|_| left > 0) else {
-                return Some(Reason::Review);
+                met.unsure = true;
+                return met;
             };
             let name = entry.file_name();
-            let way = way.join(&name);
-            if shell::protected(&way.to_string_lossy()) == Some(Reason::Secret) {
-                return Some(Reason::Secret);
+            let name = name.to_string_lossy();
+            let way = way.join(name.as_ref());
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if name == ".git" {
+                // it may hold a key to where the project comes from
+                if matches!(filter, Filter::Unknown) {
+                    met.reason = Some(Reason::Critical);
+                }
+                continue;
             }
-            if name != ".git" && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            // of a folder it is what lies in it that counts, once there is a filter
+            if if is_folder {
+                matches!(filter, Filter::All | Filter::Unknown)
+            } else {
+                filter.leaves(&name)
+            } {
+                let way = way.to_string_lossy();
+                if shell::protected(&way) == Some(Reason::Secret) {
+                    met.reason = Some(Reason::Secret);
+                    return met;
+                }
+                if hidden(&way) && !ground::is_harmless(&name) {
+                    met.reason = met.reason.or(Some(Reason::Change));
+                }
+            }
+            if is_folder {
                 folders.push((entry.path(), way));
             }
         }
     }
-    unknown.then_some(Reason::Review)
+    met
 }
 
 fn linked(path: &Path) -> bool {

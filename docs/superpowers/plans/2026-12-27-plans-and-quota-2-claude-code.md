@@ -25,12 +25,16 @@
 |---|---|
 | Do all six tools ask with the `ask` rules? | Yes: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, also two at a time |
 | What comes to the gate? | `{"tool_name","input","tool_use_id"}`; first a request `server/discover`, which is not known |
-| Where does `Grep` look? | Hidden files too, `.env` among them. Not `.git`, and nothing that Git ignores |
+| Where does `Grep` look? | Hidden files too, `.env` among them. Not `.git`, and nothing that Git ignores, but a `glob` brings both back: `*.local` finds `.env.local`, `*` finds `.git/config` |
 | Does a `cd` last? | Not with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` |
 | Several messages to one process? | Yes, each ends with its own `result` |
 | A command in the background? | It brings a further `result` that nobody asked for: refused, and switched off with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` |
 | SIGINT | It ends within 0.6 s and takes its shells along. These have process groups of their own, so killing its group alone would leave them |
 | Unit of `utilization` | A fraction, 0–1, as the program's own description of the field says. `unifiedWindows` holds each window |
+| How does it take a path? | `Read`, `Edit` and `Write` ask with the whole path, without blanks and `..`. `Grep` and `Glob` ask with the text as it came, take the blanks off its ends and take `..` out of the text ahead of any link |
+| Does a message name files? | Yes: it reads each `@file` in the **last** part of a message by itself, without the gate, and takes a `/` at its beginning for a command. In a part ahead of the last it does neither |
+| Is `grep` in its shell grep? | Here yes. In other sessions it was a function that goes through folders and reads what is hidden, so a `grep` of a folder is judged as a search through it |
+| `--max-turns` | It is accepted, though `--help` does not list it, and ends with `error_max_turns` |
 
 ## Review Focus
 
@@ -51,8 +55,8 @@
 - `claude::allowed(app) -> bool`: `{"on": true}` in `<home>/claude-code.json`. Anything else is off.
 - Command `claude on | off`, answers `{"ok":{}}`.
 
-- [ ] Tests: `runs` is read, written only for `claude`, and any other word is refused naming the field; an agent from a package never has it; the switch is off without a file and with a broken one, on after `claude on`, and a `config.json` of a trusted project does not turn it on.
-- [ ] Implement, run both gates, commit "Let an agent say that Claude Code does its work"
+- [x] Tests: `runs` is read, written only for `claude`, and any other word is refused naming the field; an agent from a package never has it; the switch is off without a file and with a broken one, on after `claude on`, and a `config.json` of a trusted project does not turn it on.
+- [x] Implement, run both gates, commit "Let an agent say that Claude Code does its work"
 
 ### Task 2: The gate for tools that another program runs
 
@@ -67,8 +71,8 @@ Rules:
 - An agent that only reads: `terminal`, `edit` and `write` are refused.
 - With the gate off (a terminal session without `approve`) all of it runs, as for Waja's own worker.
 
-- [ ] Tests, each with the modes Manual, Auto, AcceptEdits, Plan, DontAsk: a read in the project; `.env` by `read`, `grep`, `terminal`; a link to `.ssh`; `..`; `~`; Waja's home; `.git/config` by `edit`; an edit in the project; `du` and `rg`, which Waja rewrites for itself, run as they are or are asked for; a reading agent; an unknown tool.
-- [ ] Implement, gate, commit "Judge the tools that another program runs". **Review this one alone.**
+- [x] Tests, each with the modes Manual, Auto, AcceptEdits, Plan, DontAsk: a read in the project; `.env` by `read`, `grep`, `terminal`; a link to `.ssh`; `..`; `~`; Waja's home; `.git/config` by `edit`; an edit in the project; `du` and `rg`, which Waja rewrites for itself, run as they are or are asked for; a reading agent; an unknown tool.
+- [x] Implement, gate, commit "Judge the tools that another program runs". **Review this one alone.**
 
 ### Task 3: The program and the door
 
@@ -80,8 +84,8 @@ Rules:
 - `door::serve(folder) -> Result<()>`: `waja --claude-gate <folder>`, an MCP server on stdin and stdout with the one tool `approve`. Each call is a connection of its own. No connection, no answer or an unreadable one: `{"behavior":"deny"}`. An unknown method: error -32601. It starts no `App` and reads no home.
 - `ask::translate(tool, input) -> Result<(&'static str, Settings), String>`: `Bash{command, description, timeout}`, `Read{file_path, offset, limit, pages}`, `Edit{file_path, old_string, new_string, replace_all}`, `Write{file_path, content}`, `Grep{pattern, path, glob, …}`, `Glob{pattern, path}`. Another tool, another field, a path that is missing or `run_in_background: true` is an `Err` with the words for Claude.
 
-- [ ] Tests: the server over pipes with the real binary: allowed (the input comes back unchanged), refused, two at once answered in the other order, no socket, the door closed in the middle, a broken line; `Tended`: a child that ignores SIGINT is gone after 2 s, one that heeds it at once, and its environment is just what was given.
-- [ ] Implement, gate, commit "Ask the worker before Claude Code uses a tool"
+- [x] Tests: the server over pipes with the real binary: allowed (the input comes back unchanged), refused, two at once answered in the other order, no socket, the door closed in the middle, a broken line; `Tended`: a child that ignores SIGINT is gone after 2 s, one that heeds it at once, and its environment is just what was given.
+- [x] Implement, gate, commit "Ask the worker before Claude Code uses a tool"
 
 ### Task 4: The work
 
@@ -97,8 +101,10 @@ Rules:
 - `swarm`: `Hand.runs`; such a hand is told "Do not delegate." and a job with `required_depth` above 1 for it is refused before anything starts.
 - The process lives as long as the worker, for the correction of an answer. While one is corrected every tool is refused.
 
-- [ ] Tests: allowed and refused step end to end from a leader; stop while a question is open; `is_error` with `subtype: success`; death in the middle; no `ANTHROPIC_API_KEY` in its environment; a reading agent gets three tools; a correction in the same process; the switch off.
-- [ ] Implement, gate, commit "Let Claude Code do the work of an agent"
+- [x] Tests: allowed and refused step end to end from a leader; stop while a question is open; `is_error` with `subtype: success`; death in the middle; no `ANTHROPIC_API_KEY` in its environment; a reading agent gets three tools; a correction in the same process; the switch off.
+- [x] Implement, gate, commit "Let Claude Code do the work of an agent"
+
+**What the review of tasks 2 and 3 changed.** A search that only happens to meet keys, or too many names to tell, is refused with the advice to give `glob`, so it costs the user no question. With a `glob` it is asked for when a file of that ending may hold keys. A file with a second name by a hard link is not written. A path with a blank at an end, or with `..` behind a link, is refused. Without a gate the files of Waja stay out of reach, and an agent that only reads gets only what is free to all. A call with half a character in it is refused instead of left without an answer. `Tended` looks whether the program has ended without reaping it, so its number stays its own until its group is killed.
 
 ### Task 5: What is left of the Claude plan
 

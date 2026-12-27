@@ -338,11 +338,13 @@ impl<'a> Own<'a> {
 
     /// Whether the home lies in this folder, which has no links in its way.
     pub fn lies_in(&self, folder: &Path) -> bool {
-        self.home.starts_with(folder)
+        let id = identity(folder);
+        let is_it = |at: &Path| at == folder || id.is_some() && identity(at) == id;
+        self.home.ancestors().any(is_it)
     }
 
     fn leads_to(&self, path: &Path) -> bool {
-        real(path, TURNS).is_some_and(|path| self.holds(&path))
+        real(path, TURNS).is_some_and(|path| by_number(&path) || self.holds(&path))
     }
 
     /// What a word stands for as a path. `None` when nobody can tell.
@@ -364,6 +366,13 @@ impl<'a> Own<'a> {
         let home = self.app.env("HOME").map(PathBuf::from);
         home.unwrap_or_else(|| self.app.user_home().to_path_buf())
     }
+}
+
+/// Whether macOS finds the file by a number: its path does not tell what it is.
+fn by_number(path: &Path) -> bool {
+    path.components()
+        .nth(1)
+        .is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(".vol"))
 }
 
 /// Which folder it is, whatever its name.

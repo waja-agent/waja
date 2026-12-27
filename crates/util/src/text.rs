@@ -64,3 +64,31 @@ impl Utf8Stream {
         }
     }
 }
+
+/// A JSON text with a sign in the place of each half of a character. JavaScript writes a text that was cut in the
+/// middle of an emoji with `\ud83d` in it, and nobody else reads that.
+pub fn whole(json: &str) -> String {
+    let code = |at: usize| {
+        let digits = json.get(at..at + 6)?.strip_prefix("\\u")?;
+        u32::from_str_radix(digits, 16).ok()
+    };
+    let mut whole = String::with_capacity(json.len());
+    let (mut done, mut at) = (0, 0);
+    while let Some(found) = json[at..].find('\\') {
+        at += found;
+        at += match code(at) {
+            Some(0xD800..0xDC00) if matches!(code(at + 6), Some(0xDC00..0xE000)) => 12,
+            Some(0xD800..0xE000) => {
+                whole.push_str(&json[done..at]);
+                whole.push_str("\\ufffd");
+                done = at + 6;
+                6
+            }
+            Some(_) => 6,
+            // the character behind it is taken as it is
+            None => 1 + json[at + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+    }
+    whole.push_str(&json[done..]);
+    whole
+}

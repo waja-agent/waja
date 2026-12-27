@@ -111,3 +111,24 @@ fn it_is_told_to_end_when_nobody_holds_it() {
         ends(&pid).await;
     });
 }
+
+/// Also when it heeds the stop itself and leaves others behind.
+#[test]
+fn what_it_leaves_behind_is_killed() {
+    on(async {
+        let leaves = r#"$| = 1; if (my $pid = fork) { $SIG{INT} = sub { exit 0 }; print "$pid\n"; } else { $SIG{INT} = $SIG{TERM} = "IGNORE"; } select undef, undef, undef, 0.02 while 1;"#;
+        let args = ["-e".to_string(), leaves.to_string()];
+        let mut child = Tended::spawn(Path::new("/usr/bin/perl"), &args, &[], Path::new("/")).unwrap();
+        let pid = line(&mut child).await;
+        child.stop().await;
+        ends(&pid).await;
+
+        let quits = r#"$| = 1; if (my $pid = fork) { print "$pid\n"; exit 4 } close STDOUT; close STDERR; $SIG{TERM} = "IGNORE"; select undef, undef, undef, 0.02 while 1;"#;
+        let args = ["-e".to_string(), quits.to_string()];
+        let mut child = Tended::spawn(Path::new("/usr/bin/perl"), &args, &[], Path::new("/")).unwrap();
+        let pid = line(&mut child).await;
+        assert_eq!(child.read().await.unwrap(), None);
+        assert_eq!(child.ended().await, "exit status: 4");
+        ends(&pid).await;
+    });
+}
