@@ -19,6 +19,7 @@ pub mod progress;
 pub mod schedule;
 mod secrets;
 pub mod session;
+pub mod signin;
 pub mod skills;
 pub mod statusline;
 pub mod steer;

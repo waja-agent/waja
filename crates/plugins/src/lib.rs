@@ -3,6 +3,7 @@
 pub mod anthropic;
 pub mod app;
 mod browser;
+pub mod chatgpt;
 pub mod front;
 pub mod gemini;
 pub mod keeper;
@@ -18,6 +19,7 @@ use waja_core::hooks::Plugin;
 pub static PLUGINS: &[Plugin] = &[
     anthropic::PLUGIN,
     gemini::PLUGIN,
+    chatgpt::PLUGIN,
     pipe::PLUGIN,
     front::PLUGIN,
     app::PLUGIN,

@@ -50,6 +50,8 @@ pub struct Provider {
     pub description: String,
     /// Fields the user is asked for when choosing it, such as `url`.
     pub ask: Vec<String>,
+    /// Whether the user signs in, in place of giving a key. Whoever brings the provider hooks [`AUTH`].
+    pub sign_in: bool,
     /// `first` or `last`: listed before or after the other providers.
     pub placement: Option<String>,
     /// Fields of a reply that go back to the provider with the conversation.
@@ -328,6 +330,7 @@ pub fn providers(app: &App) -> Result<BTreeMap<String, Provider>> {
             title: text(values, "title").unwrap_or_else(|| name.clone()),
             description: text(values, "description").unwrap_or_default(),
             ask: texts(values, "ask"),
+            sign_in: values.get("sign_in").and_then(Value::as_bool) == Some(true),
             placement: text(values, "placement"),
             keep: texts(values, "keep"),
             cache: text(values, "cache").unwrap_or_default(),

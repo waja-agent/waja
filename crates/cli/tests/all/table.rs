@@ -37,6 +37,7 @@ fn the_registration_order_is_pinned() {
         [
             "waja/anthropic",
             "waja/gemini",
+            "waja/chatgpt",
             "waja/pipe",
             "waja/front",
             "waja/app",

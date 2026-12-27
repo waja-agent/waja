@@ -1,39 +1,15 @@
 //! User-initiated authorization code flow. Credentials never enter model arguments.
 use super::*;
+use crate::signin::{self, Proof};
 use reqwest::Url;
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-};
+use tokio::net::TcpListener;
 use waja_util::{
     fs::{read_optional, set_private, write_atomic},
     hash::sha256_hex,
     id::random_hex,
 };
 
-pub(super) fn base64(input: &[u8], urlsafe: bool) -> String {
-    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for block in input.chunks(3) {
-        let n = u32::from_be_bytes([0, block[0], *block.get(1).unwrap_or(&0), *block.get(2).unwrap_or(&0)]);
-        for i in 0..4 {
-            if i > block.len() {
-                if !urlsafe {
-                    out.push('=')
-                }
-                continue;
-            }
-            out.push(table[((n >> (18 - i * 6)) & 63) as usize] as char)
-        }
-    }
-    if urlsafe {
-        out.replace('+', "-").replace('/', "_")
-    } else {
-        out
-    }
-}
 fn place(app: &App, name: &str, s: &Value) -> Result<PathBuf> {
     let digest = sha256_hex(serde_json::to_string(&(name, &s["url"], &s["oauth"]))?.as_bytes());
     Ok(app.home().join("mcp-auth").join(digest))
@@ -289,50 +265,6 @@ async fn renewed(app: &App, s: &Value, path: &std::path::Path, saved: Value) -> 
     })
 }
 
-async fn callback(listener: TcpListener, redirect: &Url, state: &str) -> Result<String> {
-    loop {
-        let (mut socket, _) = listener.accept().await?;
-        let mut buf = Vec::new();
-        let read = async {
-            // all of it: a socket closed with something unread is reset, and the browser shows no page
-            let mut part = [0; 1024];
-            while buf.len() < 65536 && !buf.windows(4).any(|end| end == b"\r\n\r\n") {
-                match socket.read(&mut part).await? {
-                    0 => break,
-                    n => buf.extend_from_slice(&part[..n]),
-                }
-            }
-            Result::Ok(())
-        };
-        if !matches!(tokio::time::timeout(Duration::from_secs(3), read).await, Ok(Ok(()))) {
-            continue;
-        }
-        let request = String::from_utf8_lossy(&buf);
-        let line = request.lines().next().unwrap_or_default();
-        let target = line
-            .strip_prefix("GET ")
-            .and_then(|v| v.split_whitespace().next())
-            .and_then(|v| redirect.join(v).ok());
-        if let Some(target) = target
-            && target.origin() == redirect.origin()
-            && target.path() == redirect.path()
-        {
-            let query = target.query_pairs().collect::<BTreeMap<_, _>>();
-            if query.get("state").is_some_and(|v| v == state) {
-                let code = query
-                    .get("code")
-                    .ok_or_else(|| err("OAuth authorization declined"))?
-                    .to_string();
-                let _=socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n\r\nWaja received the code. You can close this tab.").await;
-                return Ok(code);
-            }
-        }
-        let _ = socket
-            .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
-            .await;
-    }
-}
-
 /// Lets the user sign in at the page that `visit` is given.
 pub(crate) async fn login(app: &App, name: &str, s: &Value, visit: &dyn Fn(&str) -> Result<()>) -> Result<()> {
     let opts = &s["oauth"];
@@ -369,8 +301,7 @@ pub(crate) async fn login(app: &App, name: &str, s: &Value, visit: &dyn Fn(&str)
         }).await?;
         field(&res, "client_id")?.to_owned()
     };
-    let verifier = random_hex(32);
-    let challenge = base64(&Sha256::digest(verifier.as_bytes()), true);
+    let Proof { verifier, challenge } = Proof::new();
     let state = random_hex(24);
     let mut auth = url(field(&doc, "authorization_endpoint")?)?;
     auth.query_pairs_mut().extend_pairs([
@@ -389,8 +320,9 @@ pub(crate) async fn login(app: &App, name: &str, s: &Value, visit: &dyn Fn(&str)
     let cancel = kernel::cancel(app);
     let code = tokio::select! {
         _=cancel.cancelled()=>return Err(Error::Interrupted{partial:None}),
-        r=tokio::time::timeout(Duration::from_secs(180),callback(listener,&redirect,&state))=>r.map_err(|_|err("OAuth callback timed out"))??
+        r=tokio::time::timeout(Duration::from_secs(180),signin::callback(listener,redirect.as_str(),&state))=>r.map_err(|_|err("OAuth callback timed out"))??
     };
+    let code = code.get("code").ok_or_else(|| err("OAuth authorization declined"))?;
     let data = json!({"client_id":client,"token_endpoint":doc["token_endpoint"]});
     exchange(
         app,
@@ -399,7 +331,7 @@ pub(crate) async fn login(app: &App, name: &str, s: &Value, visit: &dyn Fn(&str)
         data,
         &[
             ("grant_type", "authorization_code"),
-            ("code", &code),
+            ("code", code),
             ("code_verifier", &verifier),
             ("redirect_uri", redirect.as_str()),
         ],

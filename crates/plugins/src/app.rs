@@ -1,8 +1,9 @@
 //! The commands a front end runs as short processes, beside the long ones that each hold a chat.
 //! Each prints one line of JSON, a [`waja_protocol::Query`], and asks nothing. `query` prints what
 //! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`,
-//! `agent`, `app`, `library`, `skill`, `room` and `key` change one thing and answer `ok` (`agent save` the agent, `app` the
-//! app, `library add` the package, `skill save` the skill, `room save` the room) once it is on disk; `app connect` prints the page to visit before that when the user has to sign in. An
+//! `agent`, `app`, `library`, `skill`, `room`, `key` and `provider` change one thing and answer `ok` (`agent save` the agent, `app` the
+//! app, `library add` the package, `skill save` the skill, `room save` the room) once it is on disk; `app connect` and
+//! `provider connect` print the page to visit before that when the user has to sign in. An
 //! error changed nothing, but for the one that says that a chat is deleted and that something of its
 //! folder could not be removed, the same of a room, and one of `agent delete` once the schedules are gone.
 
@@ -31,6 +32,7 @@ mod apps;
 mod draft;
 mod follow_up;
 mod library;
+mod provider;
 mod rooms;
 mod schedules;
 mod steer;
@@ -199,6 +201,19 @@ fn setup(setup: &mut Setup) -> Result<()> {
             run: key_command,
             aliases: &[],
             options: &[("set", "Keep a key")],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "provider",
+            description: "Sign in to a provider that takes no key, or out of it: provider connect | disconnect <name>",
+            run: provider::command,
+            aliases: &[],
+            options: &[
+                ("connect", "Print the page to sign in at, and wait until that is done"),
+                ("disconnect", "Forget the sign-in"),
+            ],
         },
     );
     Ok(())
@@ -589,7 +604,7 @@ fn told(said: &str, form: &str, name: impl Fn(&str) -> bool) -> bool {
 
 /// Whether the provider has the key it needs.
 fn key_state(app: &App, provider: &llm::Provider) -> Result<KeyState> {
-    Ok(if provider.key.is_empty() {
+    Ok(if provider.key.is_empty() && !provider.sign_in {
         KeyState::NotNeeded
     } else if llm::auth(app, provider)?.is_empty() {
         KeyState::Missing
@@ -615,7 +630,7 @@ fn providers(app: &App) -> Result<Vec<ProviderItem>> {
                 url: llm::Secrets::of(app, provider)?.address(),
                 key: key_state(app, provider)?,
                 ask_url: provider.ask.iter().any(|field| field == "url"),
-                sign_in: false,
+                sign_in: provider.sign_in,
             })
         })
         .collect()

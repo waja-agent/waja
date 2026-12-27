@@ -1,5 +1,5 @@
 //! Per-request metadata for the stateless 2026-07-28 transport.
-use super::{err, oauth};
+use super::err;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use waja_util::Result;
@@ -11,7 +11,7 @@ pub(super) fn encode(text: &str) -> String {
     {
         text.to_owned()
     } else {
-        format!("=?base64?{}?=", oauth::base64(text.as_bytes(), false))
+        format!("=?base64?{}?=", crate::signin::base64(text.as_bytes(), false))
     }
 }
 
