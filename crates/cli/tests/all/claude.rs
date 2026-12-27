@@ -646,3 +646,38 @@ fn a_chat_with_the_agent_goes_on_with_waja() {
     assert_eq!(claude.wrote("started"), "");
     assert_eq!(front.close().0, Some(0));
 }
+
+/// Both ways in which it tells them. A number that is not there is not made up.
+#[test]
+fn what_it_tells_of_the_plan_is_kept() {
+    let limits = |info: &str| format!(r#"event '{{"type":"rate_limit_event","rate_limit_info":{info}}}'"#);
+    let all = r#"{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"status":"allowed","utilization":0.37,"resetsAt":1900000000},"seven_day":{"utilization":1.04,"resetsAt":1900500000},"seven_day_opus":{"utilization":0.9}}}"#;
+    let one = r#"{"status":"allowed_warning","rateLimitType":"seven_day","utilization":0.915,"resetsAt":1900600000}"#;
+    let none = r#"{"status":"allowed","rateLimitType":"five_hour","resetsAt":1900700000}"#;
+    let does = |infos: &[&str]| {
+        let told: Vec<String> = infos.iter().map(|info| limits(info)).collect();
+        format!("hears; begins; {}; ends fine; hears", told.join("; "))
+    };
+    for (infos, five, week) in [
+        (vec![all], json!([37, 1_900_000_000]), json!([100, 1_900_500_000])),
+        (
+            vec![all, one, none],
+            json!([37, 1_900_000_000]),
+            json!([92, 1_900_600_000]),
+        ),
+        (vec![none], json!(null), json!(null)),
+    ] {
+        let mut claude = Claude::new(&does(&infos));
+        let mut front = claude.team("default", SHARED, vec![chat_text("PASS")]);
+        through(&mut front, "no");
+        assert_eq!(front.close().0, Some(0));
+        let kept = std::fs::read(claude.machine.home().join("claude-code-quota.json")).unwrap_or_default();
+        let kept: Value = serde_json::from_slice(&kept).unwrap_or_default();
+        let of = |name: &str| match &kept[name] {
+            Value::Null => Value::Null,
+            window => json!([window["used"], window["resets"]]),
+        };
+        assert_eq!((of("five_hour"), of("week")), (five, week), "{infos:?}");
+        assert!(kept.as_object().is_none_or(|all| all.len() == 2), "{kept}");
+    }
+}

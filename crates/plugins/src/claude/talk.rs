@@ -23,6 +23,7 @@ use waja_util::{Error, Result};
 
 use super::ask::translate;
 use super::door::{self, Asked, Door};
+use super::kept;
 use crate::{swarm, turns};
 
 /// The name of our server in Claude Code.
@@ -186,7 +187,7 @@ fn arguments(app: &App, folder: &Path) -> Result<Vec<String>> {
     Ok(args)
 }
 
-fn environment(app: &App) -> Vec<(String, String)> {
+pub(crate) fn environment(app: &App) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = GIVEN
         .iter()
         .filter_map(|name| Some((name.to_string(), app.env(name)?)))
@@ -267,6 +268,9 @@ impl Talk {
                 }
                 Some("assistant") => steps.called(app, &event)?,
                 Some("user") => steps.answered(app, &event)?,
+                Some("rate_limit_event") => {
+                    let _ = kept::keep(app, &event["rate_limit_info"]); // the work goes on without the numbers
+                }
                 Some("result") => {
                     self.count(app, &event["usage"], begun);
                     return outcome(&event);

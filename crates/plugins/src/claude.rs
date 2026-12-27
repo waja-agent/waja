@@ -6,7 +6,8 @@
 
 pub mod ask;
 pub mod door;
-mod talk;
+pub(crate) mod kept;
+pub(crate) mod talk;
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};

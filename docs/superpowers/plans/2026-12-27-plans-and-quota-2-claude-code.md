@@ -113,8 +113,8 @@ Rules:
 - `rate_limit_event`: from `rate_limit_info.unifiedWindows` (`five_hour`/`5h`, `seven_day`/`7d`), else from `rateLimitType`, `utilization`, `resetsAt`. Kept per window with the time it was read in `<home>/claude-code-quota.json`, under the lock of the home. A window without `utilization` is not kept.
 - In `query quota`, id `claude-code`, title `Claude Code`: `off` when the switch is off (nothing is started), `missing` with `npm install -g @anthropic-ai/claude-code`, `signed_out` with `claude auth login` by `claude auth status`, `unreadable` "Claude Code tells it only while it works" when nothing was kept, else `ok` with the time of the oldest number shown.
 
-- [ ] Tests for each state, for both shapes of the event, for values above 1 and for a broken file.
-- [ ] Implement, gate, commit "Keep what Claude Code tells of its limits"
+- [x] Tests for each state, for both shapes of the event, for values above 1 and for a broken file.
+- [x] Implement, gate, commit "Keep what Claude Code tells of its limits"
 
 ### Task 6: The screens
 

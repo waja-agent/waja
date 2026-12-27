@@ -10,9 +10,11 @@ use serde_json::{Value, json};
 use waja_core::{App, config, paths};
 use waja_ext::llm::{self, Provider};
 use waja_protocol::{Quota, QuotaState, QuotaWindow};
-use waja_util::child::Pipe;
+use waja_util::child::{Pipe, filter};
 use waja_util::time::rfc3339;
 use waja_util::{Error, Result};
+
+use crate::claude::{self, kept};
 
 /// How long one plan may take to answer.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -54,15 +56,20 @@ fn unreadable(why: &str) -> Not {
 pub(crate) async fn all(app: &App) -> Result<Vec<Quota>> {
     let mut known = llm::providers(app)?;
     let (go, zen) = (known.remove("waja-go"), known.remove("waja-zen"));
-    let (codex, go) = tokio::join!(
+    let (codex, go, mut claude) = tokio::join!(
         told(app, "codex", "ChatGPT", codex(app)),
         told(app, "opencode-go", "OpenCode Go", opencode_go(app, go)),
+        told(app, "claude-code", "Claude Code", claude_code(app)),
     );
+    if claude.state == QuotaState::Ok {
+        claude.read = kept::windows(app).map(|(_, read)| read); // they are those of the last work
+    }
     let mut all = vec![codex, go];
     if zen.is_some_and(|zen| !config::resolve(app, &zen.key).is_empty()) {
         let silent = async { Err(unreadable("OpenCode Zen does not tell what is left")) };
         all.push(told(app, "opencode-zen", "OpenCode Zen", silent).await);
     }
+    all.push(claude);
     Ok(all)
 }
 
@@ -195,6 +202,41 @@ async fn answer(codex: &mut Pipe, id: u64) -> Result<Value> {
             return Ok(line);
         }
     }
+}
+
+// ---- Claude Code ----
+
+/// The plan of whoever is signed in to Claude Code, as it told of it when it last worked for an agent. It is asked
+/// only whether somebody is signed in, and nothing else of its answer is used.
+async fn claude_code(app: &App) -> std::result::Result<Vec<QuotaWindow>, Not> {
+    if !claude::allowed(app) {
+        return Err(not(QuotaState::Off, "No agent works with Claude Code", None));
+    }
+    let Some(program) = paths::find(app, "claude") else {
+        return Err(not(
+            QuotaState::Missing,
+            "Claude Code is not installed",
+            Some("npm install -g @anthropic-ai/claude-code"),
+        ));
+    };
+    let command = [program.display().to_string(), "auth".into(), "status".into()];
+    let answer = filter(&command, app.user_home(), claude::talk::environment(app), "", LINE).await;
+    let status = answer
+        .ok()
+        .and_then(|answer| serde_json::from_slice::<Value>(&answer.text).ok());
+    match status.unwrap_or_default()["loggedIn"].as_bool() {
+        Some(true) => {}
+        Some(false) => {
+            return Err(not(
+                QuotaState::SignedOut,
+                "Claude Code is not signed in",
+                Some("claude auth login"),
+            ));
+        }
+        None => return Err(unreadable("Claude Code did not answer")),
+    }
+    let kept = kept::windows(app).map(|(windows, _)| windows);
+    kept.ok_or_else(|| unreadable("Claude Code tells what is left only while it works"))
 }
 
 // ---- OpenCode Go ----

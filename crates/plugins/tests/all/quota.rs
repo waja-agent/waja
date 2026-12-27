@@ -51,10 +51,14 @@ fn opencode(status: u16, body: Value) -> Rc<OpenCode> {
 
 /// A home whose `PATH` has a `codex` that is this shell script.
 fn with_codex(script: &str) -> World {
+    with_program("codex", script)
+}
+
+fn with_program(name: &str, script: &str) -> World {
     let world = World::new();
     let folder = world.dir.path().join("programs");
     std::fs::create_dir(&folder).unwrap();
-    let program = folder.join("codex");
+    let program = folder.join(name);
     std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     world
@@ -204,7 +208,8 @@ fn opencode_go_is_asked_with_the_key_of_its_provider() {
         }}),
     );
     let all = quota(&World::new(), &go, &[("WAJA_GO_API_KEY", "s3cret")]);
-    assert_eq!(all.len(), 2);
+    let ids: Vec<&str> = all.iter().map(|plan| plan.id.as_str()).collect();
+    assert_eq!(ids, ["codex", "opencode-go", "claude-code"]);
     assert_eq!((all[1].id.as_str(), all[1].read), ("opencode-go", Some(NOW)));
     assert_eq!(
         windows(&all[1]),
@@ -271,4 +276,76 @@ fn opencode_zen_is_there_only_for_who_has_it_and_is_not_asked() {
         ("opencode-zen", QuotaState::Unreadable)
     );
     assert!(go.asked.borrow().is_empty());
+}
+
+// ---- Claude Code ----
+
+const SIGNED_IN: &str =
+    r#"[ "$1 $2" = "auth status" ] && echo '{"loggedIn":true,"authMethod":"claude.ai","email":"s3cret"}'"#;
+
+/// A world with this `claude`, the switch on, and these numbers from its last work.
+fn with_claude(script: &str, kept: &str) -> World {
+    let world = with_program("claude", script);
+    let home = world.boot().home;
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("claude-code.json"), r#"{"on":true}"#).unwrap();
+    if !kept.is_empty() {
+        std::fs::write(home.join("claude-code-quota.json"), kept).unwrap();
+    }
+    world
+}
+
+fn claude(world: &World) -> Quota {
+    quota(world, &silent(), &[]).pop().unwrap()
+}
+
+#[test]
+fn claude_code_tells_the_numbers_of_its_last_work() {
+    let kept = json!({
+        "five_hour": {"used": 37, "resets": 1_800_003_600, "read": NOW - 60},
+        "week": {"used": 58, "resets": null, "read": NOW - 7200},
+    });
+    let plan = claude(&with_claude(SIGNED_IN, &kept.to_string()));
+    assert_eq!((plan.id.as_str(), plan.state), ("claude-code", QuotaState::Ok));
+    assert_eq!(plan.read, Some(NOW - 7200), "that of the oldest number");
+    assert_eq!(
+        windows(&plan),
+        [("five_hour", 63, Some(1_800_003_600)), ("week", 42, None)]
+    );
+}
+
+#[test]
+fn claude_code_without_numbers_says_what_the_user_can_do() {
+    let kept = r#"{"week":{"used":58,"resets":null,"read":1}}"#;
+    let out = r#"echo '{"loggedIn":false,"authMethod":"none"}'; exit 1"#;
+    for (script, kept, state, help) in [
+        (out, kept, QuotaState::SignedOut, Some("claude auth login")),
+        ("exit 1", kept, QuotaState::Unreadable, None),
+        ("echo s3cret", kept, QuotaState::Unreadable, None),
+        (SIGNED_IN, "", QuotaState::Unreadable, None),
+        (SIGNED_IN, "{broken", QuotaState::Unreadable, None),
+        (SIGNED_IN, r#"{"week":{"used":"58"}}"#, QuotaState::Unreadable, None),
+    ] {
+        let plan = claude(&with_claude(script, kept));
+        assert_eq!((plan.state, plan.help.as_deref()), (state, help), "{script} {kept}");
+        assert!(plan.windows.is_empty() && plan.why.is_some());
+    }
+    let world = with_claude(SIGNED_IN, kept);
+    std::fs::remove_file(world.dir.path().join("programs/claude")).unwrap();
+    let plan = claude(&world);
+    assert_eq!(plan.state, QuotaState::Missing);
+    assert_eq!(plan.help.as_deref(), Some("npm install -g @anthropic-ai/claude-code"));
+}
+
+/// Nothing of it is started before the user has switched it on.
+#[test]
+fn claude_code_is_not_asked_while_it_is_switched_off() {
+    let world = with_claude(r#"touch "$HOME/started""#, "");
+    let started = world.boot().user_home.join("started");
+    claude(&world);
+    assert!(started.exists());
+    std::fs::remove_file(&started).unwrap();
+    std::fs::remove_file(world.boot().home.join("claude-code.json")).unwrap();
+    assert_eq!(claude(&world).state, QuotaState::Off);
+    assert!(!started.exists());
 }
