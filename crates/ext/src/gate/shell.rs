@@ -1,6 +1,6 @@
 //! Inspect each shell operation before the read fast path or a model decision.
 //! This is a conservative check of visible commands, not process isolation.
-use super::{Permissions, Reason, Word, commands, modes::local_edit, own, secret};
+use super::{Permissions, Reason, Word, commands, modes::local_edit, own, rules::text::like, secret};
 use std::path::{Component, Path, PathBuf};
 use waja_protocol::{ActionRule, PermissionEffect as Effect};
 
@@ -22,24 +22,7 @@ fn matches(resource: &str, command: &str) -> bool {
 
 /// `*` is any text and `?` one character.
 fn glob(pattern: &str, text: &str) -> bool {
-    let (pattern, text): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
-    let (mut p, mut t) = (0, 0);
-    let mut star = None; // the last `*`, and the text that it stands for ends here
-    while t < text.len() {
-        match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, t));
-                p += 1;
-            }
-            Some(&c) if c == '?' || c == text[t] => (p, t) = (p + 1, t + 1),
-            _ => {
-                let Some((at, end)) = star else { return false };
-                star = Some((at, end + 1));
-                (p, t) = (at + 1, end + 1);
-            }
-        }
-    }
-    pattern[p..].iter().all(|&c| c == '*')
+    like(pattern, text, true)
 }
 
 fn about_shell(rule: &ActionRule) -> bool {

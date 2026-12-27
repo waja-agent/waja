@@ -17,6 +17,8 @@ mod modes;
 mod own;
 mod project_script;
 mod routine;
+#[allow(dead_code)] // the gate asks it from the commit on that finds the files with rules
+mod rules;
 mod shell;
 mod status;
 use std::cell::{Cell, RefCell};

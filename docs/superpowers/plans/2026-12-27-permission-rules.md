@@ -100,13 +100,14 @@ Rules:
 pub(crate) struct Anchors { pub work: Vec<PathBuf>, pub source: PathBuf, pub home: PathBuf }
 /// What a call does, as far as rules can tell.
 pub(crate) enum Deed<'a> {
-    Command { text: &'a str, folder: &'a Path },
+    Command { text: &'a str, folder: &'a Path, home: &'a Path },
     Files { tool: &'a str, writes: bool, named: Vec<PathBuf> },
     Url(&'a str),
     Search,
     App { server: &'a str, tool: Option<&'a str> },
     Skill(&'a str),
-    Agents(Vec<String>),
+    /// The agents that get a task, each by all the names it has.
+    Agents(Vec<Vec<String>>),
     Other(&'a str),
 }
 impl Rule {
@@ -122,15 +123,16 @@ pub(crate) fn pieces(command: &str) -> Vec<String>;
 
 Rules:
 - `pieces` parts at `;`, `&`, `|`, line ends, brackets and `` ` `` outside quotes. It goes into the text behind `sh -c`, `bash -c`, `zsh -c` and `eval`, and into what follows `-exec` and its like (`shell::RUNS_EACH`). It takes off `shell::WRAPPERS`, `command`, `stdbuf`, `noglob` and `sudo` with their options and numbers.
-- For `allow` it is not `pieces` that counts but the sure parser `commands`: see Task 6.
+- For `allow` it is not `pieces` that counts but the sure parser `commands`: see Task 6. `covers` of a rule that allows takes the text it gets as one command, so the caller has to take a text apart first: `Bash(npm run *)` covers `npm run a && rm x` as it stands.
+- `pieces` never gives up. With too many commands in commands it parts at every sign instead of following them.
 - A path of a command is a whole word: a text in quotes is one word. A word with a pattern stands for the files it meets now, 1000 at most, and beyond that for its folder.
 - `Read(path)` covers every named file. `Edit(path)` covers a file tool that writes, and in a command each named file unless `known_read` takes the command; the word behind `>` always.
 - A pattern that covers a folder covers all in it. `ask` and `deny` look at the path as named and as it leads, without regard to case; `allow` needs both, with case.
 - Names of apps: every character but letters, digits, `_` and `-` counts as `_`.
 - Refused by `parse`, each with its reason: an open bracket, `Tool(param:value)`, a path beginning with `!`, a tool that Waja does not have, `*` in the name of a tool in `allow` unless behind `mcp__<server>__`, `Write(path)` and its like in `allow`.
 
-- [ ] Tests, as tables: the eight rows of "Wildcard patterns" and the four of `src/**` from the documents of Claude Code; `//`, `~/`, `/`, `./` and bare names; `.ENV`, a link to `.env` and `a/../.env`; `pieces` of `FOO=1 timeout 30 /bin/rm -rf x`, `sh -c 'rm x'`, `find . -exec rm {} +`, `echo "a; rm x"` (no `rm`), `cd a && $(rm x)`; lines 1 and 2 of Review Focus as calls of `covers`; every refusal of `parse`.
-- [ ] Run them, see them fail, implement, gate, commit "Read permission rules as Claude Code writes them"
+- [x] Tests, as tables: the eight rows of "Wildcard patterns" and the four of `src/**` from the documents of Claude Code; `//`, `~/`, `/`, `./` and bare names; `.ENV`, a link to `.env` and `a/../.env`; `pieces` of `FOO=1 timeout 30 /bin/rm -rf x`, `sh -c 'rm x'`, `find . -exec rm {} +`, `echo "a; rm x"` (no `rm`), `cd a && $(rm x)`; lines 1 and 2 of Review Focus as calls of `covers`; every refusal of `parse`.
+- [x] Run them, see them fail, implement, gate, commit "Read permission rules as Claude Code writes them"
 
 ### Task 4: The files
 
