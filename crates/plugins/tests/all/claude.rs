@@ -1,11 +1,11 @@
 //! Agents that work with the Claude Code of the user.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use waja_core::boot::{self, Table};
 use waja_core::kernel;
 use waja_core::paths;
 use waja_core::testing::{World, run};
-use waja_plugins::claude;
+use waja_plugins::claude::{self, ask::translate};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -66,4 +66,111 @@ fn a_project_cannot_switch_it_on() {
     std::fs::write(own.join("config.json"), config.to_string()).unwrap();
     paths::set_trust(&app, &app.cwd(), true).unwrap();
     assert!(!allowed(&world));
+}
+
+// ---- what it asks for ----
+
+fn asks(tool: &str, input: Value) -> Result<(&'static str, Value), String> {
+    let (tool, args) = translate(tool, input.as_object().unwrap())?;
+    Ok((tool, Value::Object(args)))
+}
+
+#[test]
+fn its_tools_are_judged_as_those_of_waja() {
+    for (tool, input, own, args) in [
+        (
+            "Bash",
+            json!({"command": "ls", "description": "List", "timeout": 5}),
+            "terminal",
+            json!({"command": "ls"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "ls", "run_in_background": false}),
+            "terminal",
+            json!({"command": "ls"}),
+        ),
+        (
+            "Read",
+            json!({"file_path": "/p/a", "offset": 3, "limit": null}),
+            "read",
+            json!({"path": "/p/a"}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/p/a", "old_string": "", "new_string": "b", "replace_all": false}),
+            "edit",
+            json!({"path": "/p/a", "old_text": "", "new_text": "b"}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/p/a", "old_string": "a", "new_string": "", "replace_all": true}),
+            "edit",
+            json!({"path": "/p/a", "old_text": "a", "new_text": "", "replace_all": true}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "/p/a", "content": ""}),
+            "write",
+            json!({"path": "/p/a", "content": ""}),
+        ),
+        (
+            "Grep",
+            json!({"pattern": "x", "glob": "*.rs", "type": "rust", "-n": true, "output_mode": "content"}),
+            "grep",
+            json!({"pattern": "x", "include": "*.rs"}),
+        ),
+        (
+            "Glob",
+            json!({"pattern": "**/*", "path": "/p"}),
+            "glob",
+            json!({"pattern": "**/*", "path": "/p"}),
+        ),
+    ] {
+        assert_eq!(asks(tool, input.clone()), Ok((own, args)), "{tool} {input}");
+    }
+}
+
+/// A field may change what a tool does, so none is passed over.
+#[test]
+fn what_is_not_known_is_refused_by_name() {
+    for (tool, input, says) in [
+        ("WebFetch", json!({"url": "https://x.test"}), "the tool WebFetch"),
+        ("bash", json!({"command": "ls"}), "the tool bash"),
+        ("", json!({}), "the tool "),
+        (
+            "Bash",
+            json!({"command": "ls", "dangerouslyDisableSandbox": true}),
+            "dangerouslyDisableSandbox",
+        ),
+        (
+            "Bash",
+            json!({"command": "ls", "run_in_background": true}),
+            "in the background",
+        ),
+        (
+            "Bash",
+            json!({"command": "ls", "run_in_background": "yes"}),
+            "in the background",
+        ),
+        ("Bash", json!({}), "command of Bash is missing"),
+        ("Bash", json!({"command": ["ls"]}), "command of Bash is missing"),
+        ("Read", json!({"path": "/p/a"}), "the field path of Read"),
+        ("Read", json!({"file_path": ""}), "file_path is empty"),
+        ("Write", json!({"file_path": "/p/a"}), "content of Write is missing"),
+        ("Grep", json!({"pattern": "x", "path": 1}), "path of Grep is no text"),
+        (
+            "Grep",
+            json!({"pattern": "x", "glob": ["*.rs"]}),
+            "glob of Grep is no text",
+        ),
+        (
+            "Glob",
+            json!({"pattern": "x", "follow": true}),
+            "the field follow of Glob",
+        ),
+    ] {
+        let why = asks(tool, input.clone()).unwrap_err();
+        assert!(why.contains(says), "{tool} {input}: {why}");
+    }
 }

@@ -126,6 +126,13 @@ async fn run(process: Process) -> i32 {
             Err(error) => failed(&error),
         };
     }
+    if matches!(boot.argv.as_slice(),[arg,_] if arg==waja_plugins::claude::door::ARGUMENT) {
+        let folder = std::path::PathBuf::from(&boot.argv[1]);
+        return match waja_plugins::claude::door::serve(&App::new(boot), &folder).await {
+            Ok(()) => 0,
+            Err(error) => failed(&error),
+        };
+    }
     if boot.argv == ["--keeper-link"] {
         return match waja_plugins::keeper::link::serve(&App::new(boot)).await {
             Ok(()) => 0,

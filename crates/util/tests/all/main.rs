@@ -1,4 +1,5 @@
 mod cancel;
+mod child;
 mod diff;
 mod fs;
 mod hash;

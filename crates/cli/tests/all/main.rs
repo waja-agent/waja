@@ -4,6 +4,7 @@ mod support;
 
 mod apps;
 mod binary;
+mod claude;
 mod e2e;
 mod harness;
 mod keeper;

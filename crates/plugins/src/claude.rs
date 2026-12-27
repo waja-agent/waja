@@ -4,6 +4,9 @@
 //! It is off until the user switches it on. The switch lies in the home alone, as the config of a project
 //! that is trusted could turn it on too.
 
+pub mod ask;
+pub mod door;
+
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
 use waja_core::commands::{self, Command};

@@ -65,7 +65,7 @@ pub fn peer(stream: &UnixStream) -> Result<()> {
     Ok(())
 }
 const MAX_FRAME: usize = 4 * 1024 * 1024;
-pub(crate) async fn send_frame(stream: &mut UnixStream, item: &impl serde::Serialize) -> Result<()> {
+pub async fn send_frame(stream: &mut UnixStream, item: &impl serde::Serialize) -> Result<()> {
     let data = serde_json::to_vec(item)?;
     if data.len() > MAX_FRAME {
         return Err(err("Local frame too large"));
@@ -74,7 +74,7 @@ pub(crate) async fn send_frame(stream: &mut UnixStream, item: &impl serde::Seria
     stream.write_all(&data).await?;
     Ok(())
 }
-pub(crate) async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
+pub async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
     let len = stream.read_u32().await? as usize;
     if len > MAX_FRAME {
         return Err(err("Local frame too large"));
