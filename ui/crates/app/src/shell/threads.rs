@@ -15,6 +15,7 @@ use crate::card;
 use crate::chat::{Chat, Item, Slot, Trouble};
 use crate::event::{Effect, ThreadFrom, Way};
 use crate::port::RoomsIn;
+use crate::program::Then;
 use crate::words;
 
 /// The most characters that a card shows of what a thread came to, as `waja` tells it.
@@ -30,6 +31,8 @@ pub(super) struct Threads {
     unbegun: Option<String>,
     /// Those that are there, and of which nobody has told yet what goes on in them.
     fresh: BTreeSet<String>,
+    /// The chats that are deleted once their threads are let go.
+    above: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -137,6 +140,46 @@ impl Shell {
         let own = own.into_iter().flat_map(|chat| chat.items.all_threads());
         let more = own.filter(move |one| !listed.is_some_and(|all| all.iter().any(|two| two.chat == one.chat)));
         listed.into_iter().flatten().chain(more)
+    }
+
+    /// Whether something goes on in a thread of this chat, or one is about to begin.
+    pub fn a_thread_works(&self, id: &str) -> bool {
+        let works = |one: &ThreadItem| {
+            let stands = self.thread_stands(one);
+            matches!(stands, Stands::Works | Stands::Waits | Stands::Queued(_))
+        };
+        let begins = self.threads.begins.as_ref().and_then(|new| new.chat.as_deref());
+        begins == Some(id) || self.threads_of_chat(id).any(works) || self.threads_there(id).any(Chat::works)
+    }
+
+    /// The threads of this chat that the app has.
+    pub(crate) fn threads_there<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Chat> {
+        self.chats.iter().filter(move |chat| chat.parent.as_deref() == Some(id))
+    }
+
+    /// One that is done is still held for a while.
+    pub(super) fn holds_threads(&self, id: &str) -> bool {
+        self.threads_there(id).any(Chat::has_program)
+    }
+
+    pub(super) fn let_threads_go(&mut self, id: &str, way: &mut Way) {
+        let own = |chat: &&mut Chat| chat.parent.as_deref() == Some(id);
+        for thread in self.chats.iter_mut().filter(own) {
+            thread.close(Then::Nothing, way);
+        }
+    }
+
+    pub(super) fn deletes_later(&mut self, id: String) {
+        self.threads.above.insert(id);
+    }
+
+    pub(super) fn waits_for_threads(&self, id: &str) -> bool {
+        self.threads.above.contains(id)
+    }
+
+    /// Those that wait for that, to look at them again.
+    pub(super) fn wait_for_threads(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.threads.above)
     }
 
     /// The thread beside the room or the chat in the window.

@@ -384,6 +384,7 @@ impl Shell {
 
     pub(crate) fn has_unsent_input(&self) -> bool {
         !self.draft.is_empty()
+            || self.has_room_draft()
             || !self.island_draft.is_empty()
             || !self.compose.files.is_empty()
             || self
@@ -620,6 +621,9 @@ impl Shell {
         way.every = self.settings.every;
         self.advance_move(&mut way);
         self.advance_agents(&mut way);
+        for id in self.wait_for_threads() {
+            self.delete_now(id, &mut way);
+        }
         self.join(&mut way);
         self.advance_schedule(&mut way);
         self.wake(&mut way);
@@ -1009,7 +1013,15 @@ impl Shell {
 
     /// Whether the chat is about to be deleted.
     fn leaves(&self, chat: &Chat) -> bool {
-        chat.closes_for(Then::Delete) || chat.id.as_deref().is_some_and(|id| self.calls.deletes(id))
+        let goes = |one: &Chat| one.closes_for(Then::Delete) || one.id.as_deref().is_some_and(|id| self.deletes(id));
+        // a thread goes with its chat
+        let above = chat.parent.as_deref().and_then(|id| self.chat(self.slot_of(id)?));
+        goes(chat) || above.is_some_and(goes)
+    }
+
+    /// Whether this one is being deleted, or is as soon as its threads are let go.
+    fn deletes(&self, id: &str) -> bool {
+        self.calls.deletes(id) || self.waits_for_threads(id)
     }
 
     /// Puts a chat into the window.
@@ -1151,7 +1163,7 @@ impl Shell {
     fn move_chat(&mut self, id: String, folder: String) {
         if self.relocating.is_some()
             || self.calls.moves(&id)
-            || self.calls.deletes(&id)
+            || self.deletes(&id)
             || !folder.starts_with('/')
             || !self.list.iter().any(|c| c.id == id && c.cwd != folder)
         {
@@ -1198,7 +1210,7 @@ impl Shell {
     }
 
     fn rename(&mut self, id: String, title: String, way: &mut Way) {
-        if self.moving(&id) || self.calls.deletes(&id) {
+        if self.moving(&id) || self.deletes(&id) {
             return;
         }
         let slot = self.slot_of(&id);
@@ -1238,7 +1250,7 @@ impl Shell {
         let Some(id) = unnamed.and_then(|chat| chat.id.clone()) else {
             return;
         };
-        if self.moving(&id) || self.calls.deletes(&id) || self.calls.renames(&id) {
+        if self.moving(&id) || self.deletes(&id) || self.calls.renames(&id) {
             return;
         }
         if let Some(chat) = self.chat_mut(slot)
@@ -1256,10 +1268,15 @@ impl Shell {
     }
 
     fn delete(&mut self, id: String, way: &mut Way) {
-        if self.moving(&id) || self.calls.deletes(&id) {
+        if self.moving(&id) || self.deletes(&id) {
             return;
         }
         self.list_note = None;
+        if self.a_thread_works(&id) {
+            self.tell(self.slot_of(&id), words::THREADS_WORK.into());
+            return;
+        }
+        self.let_threads_go(&id, way);
         if let Some(chat) = self.slot_of(&id).and_then(|slot| self.chat_mut(slot)) {
             chat.turns_to(way.now);
             if chat.close(Then::Delete, way) {
@@ -1269,7 +1286,12 @@ impl Shell {
         self.delete_now(id, way);
     }
 
+    /// The chat has no program any more. `waja` does not delete it while one of its threads is open.
     fn delete_now(&mut self, id: String, way: &mut Way) {
+        if self.holds_threads(&id) {
+            self.deletes_later(id);
+            return;
+        }
         let what = Call::Delete { chat: id.clone() };
         self.call_anywhere(what, Asked::Delete { chat: id }, way);
     }

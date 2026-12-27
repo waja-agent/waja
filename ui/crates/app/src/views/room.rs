@@ -55,6 +55,11 @@ pub(super) struct Room {
 }
 
 impl Room {
+    /// Whether something was typed or chosen in the dialog that is open.
+    pub(super) fn has_unsaved(&self) -> bool {
+        self.forms.has_unsaved() || self.begin.has_unsaved()
+    }
+
     /// Whether a dialog of the rooms lies over the window.
     pub(super) fn covers(&self) -> bool {
         self.forms.is_open() || self.begin.is_open()

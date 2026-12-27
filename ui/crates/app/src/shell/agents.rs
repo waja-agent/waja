@@ -248,7 +248,7 @@ impl Shell {
     /// Makes a chat whose agent is gone or broken one of Waja. A broken one may still have a program,
     /// which holds the chat.
     pub(super) fn release(&mut self, id: String, way: &mut Way) {
-        if self.lasting.releasing.is_some() || self.calls.releases(&id) || self.calls.deletes(&id) || self.moving(&id) {
+        if self.lasting.releasing.is_some() || self.calls.releases(&id) || self.deletes(&id) || self.moving(&id) {
             return;
         }
         self.list_note = None;

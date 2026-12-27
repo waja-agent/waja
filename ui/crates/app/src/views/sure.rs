@@ -440,6 +440,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     // a chat that works says so, and that tells enough
     let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(lang.text(words::OPEN_STOPS));
     let (mut goes, mut leads) = (vec![], vec![]);
+    let mut first = false; // whether something else has to be done before
     let (title, says, kind, name) = match sure {
         Sure::FullAccess(_) => {
             let (title, label) = if lang.english() {
@@ -449,7 +450,13 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             };
             (title.into(), [None, None], Kind::Danger, label)
         }
-        Sure::Delete { .. } => {
+        Sure::Delete { id } => {
+            let threads = s.shell.threads_of_chat(id).count();
+            goes.extend((threads > 0).then(|| lang.threads_go(threads)));
+            first = s.shell.a_thread_works(id);
+            goes.extend(first.then(|| lang.text(words::THREADS_WORK).to_owned()));
+            let left = s.shell.threads_there(id).any(Chat::leaves_open);
+            let open = open.or(left.then_some(lang.text(words::OPEN_STOPS)));
             let stops = works.then_some(lang.text(words::DELETE_STOPS)).or(open);
             let says = [Some(lang.text(words::DELETE_MEANS)), stops];
             (
@@ -571,7 +578,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         .build();
     // what goes with an agent is told first, as it is now
     let waits = matches!(sure, Sure::DeleteAgent { .. }) && (s.shell.asks_agent() || s.shell.no_agent().is_some());
-    let waits = waits || !leads.is_empty();
+    let waits = waits || first || !leads.is_empty();
     let does_it = parts::button(on, kind, name).off(waits);
     let full = matches!(sure, Sure::FullAccess(_));
     let does_it = if full { does_it.icon(&icons::WARNING) } else { does_it }

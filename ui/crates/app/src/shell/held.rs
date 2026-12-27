@@ -51,7 +51,7 @@ impl Shell {
         for held in std::mem::take(&mut self.others) {
             let slot = held.chat.as_deref().and_then(|id| self.slot_of(id));
             let known = slot.and_then(|slot| self.chat(slot));
-            let changes = |id: &str| self.moving(id) || self.calls.deletes(id) || self.calls.renames(id);
+            let changes = |id: &str| self.moving(id) || self.deletes(id) || self.calls.renames(id);
             if known.is_some_and(Chat::has_program) || held.chat.as_deref().is_some_and(changes) {
                 self.others.push(held);
                 continue;

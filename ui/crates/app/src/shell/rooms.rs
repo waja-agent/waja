@@ -355,6 +355,12 @@ impl Shell {
         self.rooms.now.iter().any(works)
     }
 
+    /// Whether something stands in the field of a room that can still be sent.
+    pub(super) fn has_room_draft(&self) -> bool {
+        let mut rooms = self.rooms().iter().filter_map(|item| self.room(&item.id));
+        rooms.any(|room| !room.draft.trim().is_empty() && !room.is_only_read())
+    }
+
     /// Nobody holds the chats of its rooms then.
     pub(super) fn close_rooms_of(&mut self, agent: &str, way: &mut Way) {
         if matches!(self.rooms.place, RoomsIn::Nowhere(_)) {

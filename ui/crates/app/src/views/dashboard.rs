@@ -213,7 +213,21 @@ pub(super) fn accent(on: &Ground, status: Status) -> Color {
 /// The chat whose team is told of.
 pub(super) fn subject<'a>(opts: &Options, shell: &'a Shell) -> Option<&'a Chat> {
     let own = opts.chat.and_then(|slot| shell.chat(slot));
-    own.or_else(|| shell.chat(shell.shown()?))
+    own.or_else(|| match &opts.room {
+        // that of the chat that was open before has nothing to do with it
+        Some(room) => team_of_room(shell, room),
+        None => shell.chat(shell.shown()?),
+    })
+}
+
+fn has_team(chat: &&Chat) -> bool {
+    chat.teams().next().is_some()
+}
+
+/// Of those with a team in this room, first one that works.
+fn team_of_room<'a>(shell: &'a Shell, room: &str) -> Option<&'a Chat> {
+    let all = shell.chats().iter().filter(|chat| chat.room.as_deref() == Some(room));
+    all.filter(has_team).max_by_key(|chat| chat.works())
 }
 
 impl Screen {
@@ -233,17 +247,16 @@ impl Screen {
         if self.shell.page() == Page::Chat && self.studio.page == Some(super::studio::View::Dashboard) {
             return self.studio.dashboard.chat;
         }
-        let has = |chat: &&Chat| chat.teams().next().is_some();
         let of = |slot: Option<Slot>| slot.and_then(|slot| self.shell.chat(slot));
         let shown = of(self.shell.shown()).filter(|_| self.shell.page() == Page::Chat);
-        if shown.as_ref().is_some_and(has) {
+        if shown.as_ref().is_some_and(has_team) {
             return None;
         }
-        let room = self.shell.open_room();
-        let all = self.shell.chats().iter();
-        let of_room = all.filter(|chat| room.is_some() && chat.room.as_deref() == room);
-        let of_room = of_room.filter(has).max_by_key(|chat| chat.works());
-        of(self.thread_here()).filter(has).or(of_room).map(|chat| chat.slot)
+        let of_room = self.shell.open_room().and_then(|room| team_of_room(&self.shell, room));
+        of(self.thread_here())
+            .filter(has_team)
+            .or(of_room)
+            .map(|chat| chat.slot)
     }
 }
 

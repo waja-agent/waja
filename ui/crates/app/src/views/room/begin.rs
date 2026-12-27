@@ -45,6 +45,10 @@ impl Begin {
     pub fn is_open(&self) -> bool {
         self.form.is_some()
     }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.form.as_ref().is_some_and(|form| !form.task.text.trim().is_empty())
+    }
 }
 
 impl Form {

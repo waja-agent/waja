@@ -64,6 +64,10 @@ impl Forms {
     pub fn is_open(&self) -> bool {
         self.form().is_some()
     }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.form().is_some_and(|form| form.holds() != form.began)
+    }
 }
 
 impl Form {

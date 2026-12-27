@@ -573,6 +573,7 @@ impl Shell {
             self.shown = self.shown.filter(|shown| *shown != slot);
             self.island = self.island.filter(|island| *island != slot);
         }
+        self.chats.retain(|chat| chat.parent.as_deref() != Some(id)); // they went with it
         self.ask(Question::Chats, way);
     }
 

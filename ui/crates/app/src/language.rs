@@ -427,6 +427,7 @@ impl Language {
             words::DELETE_ASKS => "Delete this chat?",
             words::DELETE_MEANS => "All messages in this chat will be permanently deleted.",
             words::OPEN_STOPS => "Running programs will stop.",
+            words::THREADS_WORK => "Stop the work in the threads of this chat before you delete it",
             words::DELETE_STOPS => "The current task will also stop.",
             words::IS_DELETED => "Deleting chat",
             words::TO_TERMINAL => "Open in Terminal",
@@ -1541,6 +1542,14 @@ impl Language {
             (true, 1) => "It is in 1 room and will be taken out of it".into(),
             (true, many) => format!("It is in {many} rooms and will be taken out of them"),
             (false, many) => format!("อยู่ใน {many} ห้อง จะถูกเอาออก"),
+        }
+    }
+    /// How many threads go with a chat that is deleted.
+    pub fn threads_go(self, many: usize) -> String {
+        match (self.english(), many) {
+            (true, 1) => "Its thread is deleted too".into(),
+            (true, many) => format!("Its {many} threads are deleted too"),
+            (false, many) => format!("เธรด {many} รายการของแชทนี้ถูกลบด้วย"),
         }
     }
     /// The rooms in which somebody else has to answer before an agent can go.

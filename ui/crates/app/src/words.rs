@@ -527,6 +527,7 @@ pub const DELETE_ASKS: &str = "ลบแชทนี้ไหม";
 pub const DELETE_MEANS: &str = "ข้อความทั้งหมดในแชทนี้จะหายไป และกู้คืนไม่ได้";
 /// What the user is told before a program of `waja` ends with what it has left running.
 pub const OPEN_STOPS: &str = "มีโปรแกรมที่เปิดไว้ ปิดแล้วจะหยุด";
+pub const THREADS_WORK: &str = "หยุดงานในเธรดของแชทนี้ก่อนลบ";
 pub const DELETE_STOPS: &str = "งานที่กำลังทำอยู่จะหยุดด้วย";
 pub const IS_DELETED: &str = "กำลังลบแชทนี้";
 pub const TO_TERMINAL: &str = "เปิดในเทอร์มินัล";

@@ -142,6 +142,7 @@ impl Screen {
             || self.voice.active()
             || self.shell.has_unsent_input()
             || self.has_unsaved()
+            || self.room.has_unsaved()
             // QuitToUpdate refreshes terminal status since a previous command may have finished.
             || self.shell.at_work() > 0
     }

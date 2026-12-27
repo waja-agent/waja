@@ -912,6 +912,64 @@ fn a_thread_of_a_chat_shows_its_result_at_once() {
     assert_eq!(cards(&d).len(), 1);
 }
 
+/// A thread that is done may still be held. It is let go before its chat is deleted.
+#[test]
+fn a_chat_is_deleted_once_its_threads_are_let_go() {
+    let done = ThreadItem {
+        state: ThreadState::Done,
+        ..thread(THREAD, "เทียบยอด", "ben", 2)
+    };
+    let (mut d, slot) = with_chat(vec![done.clone()], &[asks("ดูยอด"), says("ยังไม่หัก"), Item::Thread(done)]);
+    d.tied(vec![Held {
+        working: false,
+        ..held_apart(9, "ben", THREAD, "p1")
+    }]);
+    let thread_slot = d.slot_of(THREAD);
+    let idle = r#"{"session":{"id":"t-1","protocol":2,"features":["approve","queue"],"agent":"ben"}}"#;
+    d.says(
+        thread_slot,
+        &format!(
+            "{idle}
+{TURN}
+{DONE}"
+        ),
+    );
+    d.caught(thread_slot, None);
+    let delete = || Action::Delete { chat: "p1".into() };
+    assert_eq!(
+        brief(&d.act(delete())),
+        ["close"],
+        "nothing is deleted while it is held"
+    );
+    assert!(!d.shell.writable(slot) && !d.shell.writable(thread_slot));
+    assert!(d.act(delete()).is_empty());
+    let effects = d.gone(thread_slot, None);
+    assert_eq!(brief(&effects), ["delete p1"]);
+    d.answer(call(&effects, "delete p1"), Ok(OK));
+    assert!(d.shell.chat(slot).is_none() && d.shell.chat(thread_slot).is_none());
+}
+
+/// Whoever deletes a chat does not end by that what somebody does in a thread.
+#[test]
+fn a_chat_is_not_deleted_while_a_thread_of_it_works() {
+    let open = thread(THREAD, "เทียบยอด", "ben", 2);
+    let (mut d, slot) = with_chat(vec![open.clone()], &[asks("ดูยอด"), says("ยังไม่หัก"), Item::Thread(open)]);
+    d.tied(vec![held_apart(9, "ben", THREAD, "p1")]);
+    let thread_slot = d.slot_of(THREAD);
+    d.says(
+        thread_slot,
+        &format!(
+            "{}\n{TURN}",
+            r#"{"session":{"id":"t-1","protocol":2,"features":["approve","queue"],"agent":"ben"}}"#
+        ),
+    );
+    d.caught(thread_slot, Some(1.0));
+    let effects = d.act(Action::Delete { chat: "p1".into() });
+    assert!(effects.is_empty(), "{:?}", brief(&effects));
+    assert_eq!(d.chat(slot).note.as_deref(), Some("หยุดงานในเธรดของแชทนี้ก่อนลบ"));
+    assert!(d.shell.writable(slot) && d.shell.writable(thread_slot));
+}
+
 /// What `waja` tells of a chat has its threads where they began.
 #[test]
 fn the_threads_of_a_chat_stand_where_they_began() {
@@ -1397,6 +1455,81 @@ fn a_room_is_deleted_only_after_a_question() {
     w.wait(1.0);
     w.button("ลบห้อง");
     assert_eq!(w.ordered(), ["close room r1"]);
+}
+
+/// The threads of a chat are conversations of their own, and they go with it.
+#[test]
+fn whoever_deletes_a_chat_is_told_of_its_threads() {
+    let done = |chat: &str| ThreadItem {
+        state: ThreadState::Done,
+        ..thread(chat, "เทียบยอด", "ben", 2)
+    };
+    let items = [asks("ดูยอด"), says("ยังไม่หัก")];
+    let asks_it = |w: &mut Window| {
+        w.button(words::CHAT_MENU);
+        w.press("menuitem", words::DELETE);
+        w.wait(1.0);
+    };
+    let (mut w, _) = chat_window(WIDE, Some("ann"), vec![done("t-1"), done("t-2")], &items);
+    asks_it(&mut w);
+    assert!(w.says_it("เธรด 2 รายการของแชทนี้ถูกลบด้วย"), "{:?}", w.texts());
+    w.button(words::DELETE);
+    assert_eq!(brief(&w.did()), ["delete p1"]);
+    // one without threads says nothing of them
+    let (mut w, _) = chat_window(WIDE, Some("ann"), vec![], &items);
+    asks_it(&mut w);
+    assert!(
+        w.says_it(words::DELETE_MEANS) && !w.says_it("ถูกลบด้วย"),
+        "{:?}",
+        w.texts()
+    );
+    // and one in which a thread works is not deleted now
+    let (mut w, _) = chat_window(WIDE, Some("ann"), vec![done("t-1")], &items);
+    w.on(Event::Tied(Tied {
+        tie: Tie::Kept,
+        held: vec![held_apart(9, "ben", THREAD, "p1")],
+    }));
+    let slot =
+        w.rt.state
+            .shell
+            .chats()
+            .iter()
+            .find(|chat| chat.parent.is_some())
+            .unwrap()
+            .slot;
+    w.says(slot, &SESSION.replace("c-ann", THREAD).replace("ann", "ben"));
+    w.says(slot, TURN);
+    let what = Incoming::Caught { worked: Some(1.0) };
+    w.on(Event::Incoming { slot, what });
+    w.did();
+    asks_it(&mut w);
+    assert!(w.says_it("หยุดงานในเธรดของแชทนี้ก่อนลบ"), "{:?}", w.texts());
+    w.button(words::DELETE);
+    assert!(!brief(&w.did()).contains(&"delete p1".to_string()));
+}
+
+/// An update does not throw away what was typed for a room.
+#[test]
+fn an_update_waits_for_what_is_typed_in_a_room() {
+    let waits = "รอให้งานจบ ปิดเทอร์มินัล และส่งหรือล้างข้อความร่างก่อนอัปเดต";
+    let updates = |w: &mut Window| {
+        w.rt.update(|s, tx| s.update_ready(Box::new(|| panic!("what was typed is lost")), tx));
+        w.settle();
+        w.rt.update(|s, _| assert!(!s.shell.ends()));
+        assert!(w.says_it(waits), "{:?}", w.texts());
+    };
+    let mut w = seen(&three(), &[line(1, "ann", &[], "ยอดนี้ยังไม่หักคืน")]);
+    w.types_anywhere("อีกอย่าง");
+    updates(&mut w);
+    // what stands in a form that is open
+    let mut w = seen(&three(), &[]);
+    w.button("สร้างห้อง");
+    w.fills("ชื่อห้อง", "ยอดขาย");
+    updates(&mut w);
+    let mut w = seen(&three(), &[line(1, "ann", &[], "ยอดนี้ยังไม่หักคืน")]);
+    w.button("เริ่มเธรด");
+    w.fills("โจทย์", "หักคืนให้ด้วย");
+    updates(&mut w);
 }
 
 /// The rooms stand above the projects. A mark tells that somebody wrote there, or that one waits.
@@ -1986,6 +2119,30 @@ fn the_empty_dashboard_leads_back_to_the_room() {
     w.button("ไปที่ห้อง ห้อง r1");
     assert_eq!(w.rt.state.shell.open_room(), Some(ROOM));
     assert!(w.has("textbox", "ข้อความถึงห้อง"));
+}
+
+/// The team of a chat that was open before is not that of the room.
+#[test]
+fn a_room_without_a_team_does_not_show_that_of_another_chat() {
+    let (mut w, slot) = chat_window(WIDE, Some("ann"), vec![], &[asks("ดูยอด")]);
+    w.rooms(RoomNews::In(RoomsIn::Keeper));
+    let effects = w.did();
+    w.answer(call(&effects, "query rooms"), Ok(&rooms(&[three()])));
+    w.says(slot, &SESSION.replace("c-ann", "p1"));
+    w.says(slot, TURN);
+    w.says(slot, TEAM);
+    w.act(Action::OpenRoom { room: ROOM.into() });
+    w.settle();
+    w.button("Swarm Dashboard");
+    assert!(
+        w.says_it("Dynamic Swarm") && !w.says_it("เขียนตัวกรอง"),
+        "{:?}",
+        w.texts()
+    );
+    assert!(w.has_button("ไปที่ห้อง ห้อง r1"));
+    // a team that begins there comes by itself
+    w.member_works(7, "ben", &TEAM.replace("เขียนตัวกรอง", "อ่านรายงาน"));
+    assert!(w.says_it("อ่านรายงาน"), "{:?}", w.texts());
 }
 
 /// Of those that have a team the one is told of that works.
