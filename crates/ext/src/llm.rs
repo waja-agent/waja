@@ -503,20 +503,7 @@ pub async fn models(app: &App, provider: &Provider) -> Result<Vec<String>> {
                 let Some(data) = list.get("data").and_then(Value::as_array) else {
                     return Err(Error::Runtime(format!("{} listed no models", provider.name)));
                 };
-                *app.state::<State>().windows.borrow_mut() = data
-                    .iter()
-                    .filter_map(|m| {
-                        let limit = ["context_window", "context_length", "max_input_tokens"]
-                            .iter()
-                            .find_map(|k| {
-                                m[*k]
-                                    .as_u64()
-                                    .or_else(|| m["model_info"][*k].as_u64())
-                                    .filter(|n| *n > 0)
-                            })?;
-                        Some((m["id"].as_str()?.to_owned(), limit))
-                    })
-                    .collect();
+                learn_windows(app, data, "id");
                 let mut ids: Vec<String> = data
                     .iter()
                     .filter_map(|model| model.get("id")?.as_str().map(str::to_string))
@@ -526,6 +513,24 @@ pub async fn models(app: &App, provider: &Provider) -> Result<Vec<String>> {
             })
         })
         .await
+}
+
+/// Whether the API of a provider can be told how hard its model is to think, with `reasoning_effort`.
+pub fn takes_effort(provider: &Provider) -> bool {
+    matches!(provider.api.as_str(), "chat" | "responses")
+}
+
+/// Keeps how much each model of a list can take in, where the list tells it. `id` is the field with its name.
+pub fn learn_windows(app: &App, models: &[Value], id: &str) {
+    let window = |model: &Value| {
+        let limit = |name: &&str| {
+            let own = model[*name].as_u64().or_else(|| model["model_info"][*name].as_u64());
+            own.filter(|n| *n > 0)
+        };
+        let names = ["context_window", "context_length", "max_input_tokens"];
+        Some((model[id].as_str()?.to_owned(), names.iter().find_map(limit)?))
+    };
+    *app.state::<State>().windows.borrow_mut() = models.iter().filter_map(window).collect();
 }
 
 /// Only capacities advertised by the most recent models query. A maximum

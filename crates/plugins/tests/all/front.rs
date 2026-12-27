@@ -3763,3 +3763,26 @@ fn the_next_round_is_counted_from_the_end_of_a_long_answer() {
         assert_eq!(left(&t), [("ตรวจงาน".to_string(), 300)]);
     });
 }
+
+#[test]
+fn an_effort_can_be_picked_for_a_model_of_chatgpt() {
+    let config = json!({"provider": "chatgpt", "model": "m"});
+    let t = start_with(&TABLE, &["--isolated", "wire"], Vec::new(), config, Some(with_wire));
+    front(&t, async |wire| {
+        wire.turn("without").await;
+        picked(wire, "m").await;
+    });
+    let errors: Vec<String> = t
+        .app
+        .state::<Wire>()
+        .sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            FromWaja::Error { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    // nobody is signed in, so each of the two should say so and nothing else
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0], errors[1]);
+}

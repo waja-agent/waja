@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use waja_core::{App, config, paths};
 use waja_ext::llm::{self, Provider};
 use waja_protocol::{Quota, QuotaState, QuotaWindow};
-use waja_util::child::{Pipe, filter};
+use waja_util::child::Tended;
 use waja_util::time::rfc3339;
 use waja_util::{Error, Result};
 
@@ -18,8 +18,9 @@ use crate::claude::{self, kept};
 
 /// How long one plan may take to answer.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// The most bytes of one line of Codex.
-const LINE: usize = 1024 * 1024;
+/// The part of it that Codex has. Behind that it is ended, which takes two seconds at most.
+const CODEX: Duration = Duration::from_secs(17);
+const LATE: &str = "It did not answer within 20 seconds";
 /// What Codex gets of the environment. The rest may hold secrets, and Codex would use some of them.
 const FOR_CODEX: [&str; 8] = [
     "PATH",
@@ -79,7 +80,7 @@ async fn told(
     title: &str,
     asked: impl Future<Output = std::result::Result<Vec<QuotaWindow>, Not>>,
 ) -> Quota {
-    let late = || Err(unreadable("It did not answer within 20 seconds"));
+    let late = || Err(unreadable(LATE));
     let answer = tokio::time::timeout(PATIENCE, asked).await.unwrap_or_else(|_| late());
     let mut quota = Quota {
         id: id.into(),
@@ -133,6 +134,7 @@ async fn codex(app: &App) -> std::result::Result<Vec<QuotaWindow>, Not> {
     };
     let limits = match limits(app, &program).await {
         Ok(answer) => answer,
+        Err(Error::Unavailable(_)) => return Err(unreadable(LATE)),
         Err(_) => return Err(unreadable("The Codex CLI did not answer")),
     };
     if let Some(error) = limits.get("error") {
@@ -167,7 +169,7 @@ async fn codex(app: &App) -> std::result::Result<Vec<QuotaWindow>, Not> {
     Ok(windows)
 }
 
-/// Starts `codex app-server`, asks it one thing and ends it.
+/// Starts `codex app-server`, asks it one thing and ends it with all that it has started.
 async fn limits(app: &App, program: &Path) -> Result<Value> {
     let mut env: Vec<(String, String)> = FOR_CODEX
         .iter()
@@ -175,29 +177,35 @@ async fn limits(app: &App, program: &Path) -> Result<Value> {
         .collect();
     env.push(("HOME".into(), app.user_home().display().to_string()));
     // not in the folder of a project, whose settings Codex would read
-    let mut codex = Pipe::spawn(program, app.user_home(), env, &["app-server".into()])?;
+    let mut codex = Tended::spawn(program, &["app-server".into()], &env, app.user_home())?;
+    let answer = tokio::time::timeout(CODEX, rate_limits(app, &mut codex)).await;
+    codex.stop().await;
+    answer.map_err(|_| Error::Unavailable("Codex did not answer in time".into()))?
+}
+
+async fn rate_limits(app: &App, codex: &mut Tended) -> Result<Value> {
     let info = json!({"name": "waja", "title": "Waja", "version": app.version()});
     let hello = json!({"method": "initialize", "id": 0, "params": {"clientInfo": info}});
-    codex.write(hello.to_string()).await?;
-    let hello = answer(&mut codex, 0).await?;
+    codex.write(&hello.to_string()).await?;
+    let hello = answer(codex, 0).await?;
     if hello.get("error").is_some() {
         return Err(Error::Runtime("Codex did not begin".into()));
     }
     codex
-        .write(json!({"method": "initialized", "params": {}}).to_string())
+        .write(&json!({"method": "initialized", "params": {}}).to_string())
         .await?;
     codex
-        .write(json!({"method": "account/rateLimits/read", "id": 1}).to_string())
+        .write(&json!({"method": "account/rateLimits/read", "id": 1}).to_string())
         .await?;
-    let limits = answer(&mut codex, 1).await?;
-    codex.close().await?;
-    Ok(limits)
+    answer(codex, 1).await
 }
 
 /// The answer with this number; what Codex says beside it is passed over.
-async fn answer(codex: &mut Pipe, id: u64) -> Result<Value> {
+async fn answer(codex: &mut Tended, id: u64) -> Result<Value> {
     loop {
-        let line: Value = serde_json::from_str(&codex.frame(LINE).await?)?;
+        let line = codex.read().await?;
+        let line = line.ok_or_else(|| Error::Runtime("Codex ended without an answer".into()))?;
+        let line: Value = serde_json::from_str(&line)?;
         if line["id"] == id && line.get("method").is_none() {
             return Ok(line);
         }
@@ -219,12 +227,15 @@ async fn claude_code(app: &App) -> std::result::Result<Vec<QuotaWindow>, Not> {
             Some("npm install -g @anthropic-ai/claude-code"),
         ));
     };
-    let command = [program.display().to_string(), "auth".into(), "status".into()];
-    let answer = filter(&command, app.user_home(), claude::talk::environment(app), "", LINE).await;
-    let status = answer
-        .ok()
-        .and_then(|answer| serde_json::from_slice::<Value>(&answer.text).ok());
-    match status.unwrap_or_default()["loggedIn"].as_bool() {
+    let status = claude::talk::sign_in(app, &program).await.unwrap_or_default();
+    match status["loggedIn"].as_bool() {
+        Some(true) if claude::talk::bills_the_api(&status) => {
+            return Err(not(
+                QuotaState::Unreadable,
+                claude::talk::BILLED,
+                Some("claude auth login"),
+            ));
+        }
         Some(true) => {}
         Some(false) => {
             return Err(not(

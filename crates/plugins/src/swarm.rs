@@ -10,7 +10,11 @@ use futures_util::future::{LocalBoxFuture, join_all};
 use relay::Relay;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, VecDeque},
+    rc::Rc,
+};
 use waja_core::swarm::Slot;
 use waja_core::{App, config::Settings, hooks::Setup, kernel, paths, swarm::Swarm};
 use waja_ext::{
@@ -821,7 +825,13 @@ impl Team {
         }
         let mut pipe = Pipe::spawn(app.program(), cwd, env, &args)?;
         let result = self.exchange(app, work, slot, &mut pipe).await;
-        pipe.close().await?;
+        // also of work that was stopped: what it used until then
+        pipe.close(|line| {
+            if let Ok(FromWaja::Usage(usage)) = decode_from(line) {
+                crate::turns::accounting::relay(app, &usage, work.member());
+            }
+        })
+        .await?;
         result
     }
 
@@ -832,11 +842,16 @@ impl Team {
         let mut session = None;
         let mut writing = false;
         let stop = self.pool.stop();
+        // what the worker said while the user was asked
+        let mut held = VecDeque::new();
         loop {
-            let line = tokio::select! {
-                biased;
-                ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
-                line=pipe.read()=>line?,
+            let line = match held.pop_front() {
+                Some(line) => line,
+                None => tokio::select! {
+                    biased;
+                    ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
+                    line=pipe.read()=>line?,
+                },
             };
             if let Some(raw) = relay::request(&line) {
                 if work.review.corrections > 0 {
@@ -931,9 +946,24 @@ impl Team {
                     let tool = ask.tool.clone();
                     ask.step = Some(work.step);
                     ask.member = Some(work.step);
-                    let allow = tokio::select! {
-                        ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
-                        allow=questions::forward(app,ask)=>allow,
+                    let allow = {
+                        let mut answer = std::pin::pin!(questions::forward(app, ask));
+                        loop {
+                            tokio::select! {
+                                biased;
+                                ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
+                                allow=&mut answer=>break Some(allow),
+                                line=pipe.read()=>held.push_back(line?),
+                            }
+                            // a worker that has ended, or given up on the step, waits for no answer
+                            if held.back().is_some_and(|line| lets_go_of(line, id)) {
+                                break None;
+                            }
+                        }
+                    };
+                    let Some(allow) = allow else {
+                        self.progress(app, work, "model", None, None);
+                        continue;
                     };
                     if allow == waja_protocol::Allow::No {
                         attempted = true; // Never reprompt after a denial.
@@ -998,6 +1028,15 @@ impl Team {
                 _ => {}
             }
         }
+    }
+}
+
+/// Whether a worker says with this line that it does not wait for the answer to its question any more.
+fn lets_go_of(line: &str, question: u64) -> bool {
+    match decode_from(line) {
+        Ok(FromWaja::Asked { id, .. }) => id == question,
+        Ok(FromWaja::Done {} | FromWaja::Error { .. } | FromWaja::Bad { .. }) => true,
+        _ => false,
     }
 }
 

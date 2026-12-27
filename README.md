@@ -228,7 +228,7 @@ Waja uses [goal prompts](assets/prompts/goal), [model profiles](assets/prompts/m
 
 The [model picker](ui/shots/window-picker-light.png) lists models from the configured provider. Choose a model for the current chat without changing the saved default. **More models** includes additional models and setup. Workers inherit the selection. Queued messages with different model settings start separate turns.
 
-For Chat Completions, **Effort** offers Auto (use the provider default), Low, Medium, High and Extra (`xhigh`). **Fast mode** requests priority service and may cost more. Providers may ignore or reject unsupported options.
+For Chat Completions and the models of your ChatGPT plan, **Effort** offers Auto (use the provider default), Low, Medium, High and Extra (`xhigh`). **Fast mode** requests priority service and may cost more; a ChatGPT plan has none. Providers may ignore or reject unsupported options.
 
 [Command groups](ui/shots/window-steps-dark.png) start collapsed. Expand a group to see its steps, then select one step to see its input and output. A group of one described command opens to both at once.
 
@@ -507,6 +507,8 @@ waja models
 
 Waja signs in under its own name through the sign-in that OpenAI offers to other programs. It does not read the files of the Codex CLI. What it uses counts against the limits of your plan. The tokens are kept in `model-auth/chatgpt.json` in the Waja home, readable by your user only, and go to OpenAI alone. **Sign out** (ออกจากระบบ) or `waja account disconnect chatgpt` deletes them. You can also withdraw the permission in the settings of ChatGPT.
 
+OpenAI does not document that the list of models tells how much each can take in. Waja uses the number if it is there. If it is not, Waja counts on 32,768 tokens and sums up long chats early, so set `context_window` in the config to what your model takes.
+
 ### Agents that work with Claude Code
 
 An agent of a team can do its work with the [Claude Code](https://code.claude.com/docs/en/overview) that you have installed and signed in to, on your Claude plan. This is off until you switch it on.
@@ -521,7 +523,8 @@ A team leader then hands work to this agent as to any other, for instance with `
 
 - Waja starts the unmodified program `claude` without your settings, hooks and plugins, and with its tools for files, searches and commands only. An agent that may only read gets no tool that writes or runs commands. Skills and apps of Waja are not there. The `deny` and `ask` rules in your settings of Claude Code hold all the same, because Waja judges each call by them.
 - Before Claude Code uses a tool it asks Waja, and Waja decides by the mode of the chat as for its own tools: the same questions, the same refusals. In a session in the terminal Waja asks nothing, and so nothing is asked there either. What your [permission rules](#permission-rules) deny or ask about is refused.
-- None of the keys in the environment go to it, `ANTHROPIC_API_KEY` included, so the work never turns to paid use of the API by that.
+- None of the keys in the environment go to it, `ANTHROPIC_API_KEY` included, so the work never turns to paid use of the API by that. Waja also looks at `claude auth status` first: when Claude Code is signed in to the API and not to a plan, it does no work.
+- When Claude Code uses a tool that Waja was not asked about, Waja stops the work and tells the leader. That can happen where an organization manages the settings of Claude Code. The first such step has run by then.
 - It hands no work on, and no other model steps in when it fails or when the limit of the plan is reached. The leader is told why.
 
 ### What is left of your plans

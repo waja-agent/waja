@@ -817,3 +817,85 @@ fn what_was_reasoned_is_left_out_once_it_is_refused() {
     assert_eq!(openai.asked.borrow().len(), 2);
     assert!(!talk.borrow()[1].contains_key("_extras"));
 }
+
+#[test]
+fn half_a_reply_is_not_taken_for_a_whole_one() {
+    let half = json!({"type": "response.output_text.delta", "delta": "The first half of"});
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    openai.refuse(move |request, _| (request.url == RESPONSES).then(|| (200, sse(std::slice::from_ref(&half)).body)));
+    let said = say(&start(&world, &openai, &[]), hi());
+    assert!(said.is_err(), "told as a whole reply: {said:?}");
+}
+
+#[test]
+fn how_much_a_model_takes_in_is_known_when_the_list_tells_it() {
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    let list = json!({"models": [{"slug": "m", "visibility": "list", "context_window": 272_000}]}).to_string();
+    openai.refuse(move |request, _| (request.url == MODELS).then(|| (200, list.clone())));
+    let app = start(&world, &openai, &[]);
+    let (provider, _) = llm::current(&app).unwrap();
+    run(llm::models(&app, &provider)).unwrap();
+    assert_eq!(llm::model_windows(&app).get("m"), Some(&272_000));
+}
+
+#[test]
+fn a_pass_refused_for_the_models_is_renewed_too() {
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    openai.refuse(|request, _| {
+        let old = header(request, "authorization").is_some_and(|pass| pass.ends_with("-0"));
+        old.then(|| (401, "no".into()))
+    });
+    let app = start(&world, &openai, &[]);
+    let (provider, _) = llm::current(&app).unwrap();
+    let told = run(llm::models(&app, &provider));
+    assert!(told.is_ok(), "{told:?}");
+}
+
+#[test]
+fn a_long_refusal_still_tells_that_the_plan_is_used_up() {
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    let body = json!({"error": {"message": "x".repeat(520), "code": "subscription_sharing_usage_limit_exceeded"}});
+    openai.refuse(move |_, _| Some((429, body.to_string())));
+    let app = start(&world, &openai, &[]);
+    let told = run(async {
+        let quiet: TextSink = Rc::new(|_| {});
+        let asked = llm::complete(&app, hi(), Some(quiet), Vec::new());
+        tokio::time::timeout(Duration::from_secs(3), asked).await
+    });
+    assert!(
+        told.is_ok(),
+        "it is tried again and again: {} times",
+        openai.asked.borrow().len()
+    );
+}
+
+/// The whole program: one chat, in which OpenAI does not take what was reasoned any more.
+#[test]
+fn what_was_refused_once_is_not_sent_with_each_step() {
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    let call = |n: usize| json!({"type": "function_call", "id": format!("fc_{n}"), "call_id": format!("c{n}"), "name": "nothing", "arguments": "{}"});
+    openai.refuse(move |request, before| {
+        if request.url != RESPONSES {
+            return None;
+        }
+        let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or_default());
+        if body.contains("of-the-old-account") {
+            return Some((400, "bad item".into()));
+        }
+        // each reply but the last is reasoned, and calls a tool
+        let reasoning = json!({"type": "reasoning", "id": "rs", "summary": [],
+            "encrypted_content": if before == 0 { "of-the-old-account" } else { "new" }});
+        (before < 6).then(|| {
+            let done = |item: Value| json!({"type": "response.output_item.done", "item": item});
+            let end = json!({"type": "response.completed", "response": {}});
+            (200, sse(&[done(reasoning), done(call(before)), end]).body)
+        })
+    });
+    let app = start(&world, &openai, &[]);
+    run(async { kernel::answer(&app, "hi", false).await.map(|_| ()) }).unwrap();
+    let refused = openai.to(RESPONSES);
+    let with = refused
+        .iter()
+        .filter(|r| String::from_utf8_lossy(r.body.as_deref().unwrap()).contains("of-the-old-account"));
+    assert!(with.count() <= 1);
+}

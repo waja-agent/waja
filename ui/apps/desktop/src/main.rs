@@ -10,7 +10,7 @@ use waja_desktop::keeper::{self, Keeper};
 use waja_desktop::log::Log;
 use waja_desktop::native::Native;
 use waja_desktop::overlay::{self, Files};
-use waja_desktop::path::{USUAL, children, path, program};
+use waja_desktop::path::{USUAL, asked, children, program};
 use waja_desktop::process::{Processes, check};
 use waja_desktop::{keep, tray};
 
@@ -84,7 +84,7 @@ fn main() {
         overlay::launch(&started); // show the window while the login shell supplies PATH
         let native = thread::Builder::new().spawn(Native::take); // which reads the whole bundle
         let mut env = env;
-        env.push(user_path());
+        env.extend(from_shell());
         let processes = Processes::new(program, env);
         let port: Arc<dyn Port> = match native.ok().and_then(|native| native.join().ok()?) {
             Some(native) => Arc::new(Keeper::new(processes, native, executable, Default::default())),
@@ -118,11 +118,11 @@ fn programs() -> (PathBuf, PathBuf) {
     (executable, program)
 }
 
-/// The `PATH` of the user. An app that was not started in a terminal does not know it.
-fn user_path() -> (String, String) {
+/// The `PATH` of the user, and where they keep the settings of the programs that `waja` asks. An app that was not
+/// started in a terminal does not know it.
+fn from_shell() -> Vec<(String, String)> {
     let shell = PathBuf::from(of("SHELL").unwrap_or_else(|| "/bin/zsh".into()));
-    let path = path(&shell, SHELL).unwrap_or_else(|| USUAL.into());
-    ("PATH".into(), path)
+    asked(&shell, SHELL).unwrap_or_else(|| vec![("PATH".into(), USUAL.into())])
 }
 
 // ---- without a window ----
@@ -145,7 +145,7 @@ fn notify(args: &[String]) {
 fn start_keeper() {
     let Some(native) = Native::take() else { return };
     let mut env = children(of);
-    env.push(user_path());
+    env.extend(from_shell());
     let (executable, program) = programs();
     let set = keep::read(&settings(), "").settings.background.keeper;
     Keeper::new(Processes::new(program, env), native, executable, set).start();

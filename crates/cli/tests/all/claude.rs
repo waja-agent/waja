@@ -197,6 +197,10 @@ fn the_socket_is_for_the_user_alone() {
 /// What a program must do to pass for Claude Code: it reads messages, writes events and asks the server that it
 /// was given. Behind it stands what it does in the test.
 const PRETENDS: &str = r#"#!/bin/sh
+if [ "$1 $2" = "auth status" ]; then
+  cat "$HOME/status" 2>/dev/null || echo '{"loggedIn":true,"authMethod":"claude.ai"}'
+  exit
+fi
 for word in "$@"; do
   case "$before" in --mcp-config) given=$word;; --tools) tools=$word;; esac
   before=$word
@@ -447,6 +451,7 @@ fn it_begins_with_no_settings_and_no_keys() {
             "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+            "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
             "HOME",
             "LC_CTYPE",
             "MCP_TOOL_TIMEOUT",
@@ -704,4 +709,283 @@ fn what_it_tells_of_the_plan_is_kept() {
         assert_eq!((of("five_hour"), of("week")), (five, week), "{infos:?}");
         assert!(kept.as_object().is_none_or(|all| all.len() == 2), "{kept}");
     }
+}
+
+/// It writes, changes, looks and searches in the copy that it was given.
+const LANDS: &str = r#"
+hears; begins
+here=$(pwd -P)
+if may t1 Write '{"file_path":"'"$here"'/note.txt","content":"hello"}'; then printf hello > note.txt; did t1 written; fi
+may t2 Edit '{"file_path":"'"$here"'/keep.txt","old_string":"one","new_string":"two"}' && { printf two > keep.txt; did t2 ok; }
+may t3 Bash '{"command":"ls src"}' && did t3 ok
+may t4 Read '{"file_path":"'"$here"'/keep.txt"}' && did t4 ok
+may t5 Grep '{"pattern":"x","path":"'"$here"'/src"}' && did t5 ok
+may t6 Glob '{"pattern":"**/*.txt"}' && did t6 ok
+ends "I wrote the note"
+hears
+"#;
+
+#[test]
+fn its_work_in_a_copy_lands() {
+    for git in [false, true] {
+        let mut claude = Claude::new(LANDS);
+        let project = claude.machine.root().join("project");
+        std::fs::write(project.join("keep.txt"), "one").unwrap();
+        std::fs::write(project.join("src/a.rs"), "x").unwrap();
+        if git {
+            std::fs::write(project.join(".gitignore"), ".env\n").unwrap();
+            for args in [
+                vec!["init", "-q"],
+                vec!["add", "."],
+                vec![
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "commit",
+                    "-qm",
+                    "base",
+                ],
+            ] {
+                let done = std::process::Command::new("git")
+                    .current_dir(&project)
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", claude.machine.root())
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(done.status.success());
+            }
+        }
+        let job = json!({"agent": "Ada", "task": "Write"}).to_string();
+        let land = json!({"steps": [2]}).to_string();
+        let replies = vec![
+            chat_tool_calls(&[("d1", "delegate", job.as_str())]),
+            chat_text("PASS"),
+            chat_tool_calls(&[("l1", "land", land.as_str())]),
+            chat_text("done"),
+        ];
+        let mut front = claude.team("acceptEdits", "auto Ada worktree=required depth=3", replies);
+        through(&mut front, "once");
+        assert_eq!(
+            std::fs::read_to_string(project.join("note.txt")).unwrap_or_default(),
+            "hello"
+        );
+        assert_eq!(std::fs::read_to_string(project.join("keep.txt")).unwrap(), "two");
+        assert_eq!(front.close().0, Some(0));
+    }
+}
+
+/// Signed in with the Console: the work is billed to the API. A version may tell it only when it begins.
+#[test]
+fn work_that_would_be_billed_by_use_is_not_done() {
+    let begins = r#"hears; begins | sed 's/"model"/"apiKeySource":"\/login managed key","model"/'; ends "did it on the API"; hears"#;
+    let status = r#"{"loggedIn":true,"authMethod":"api_key"}"#;
+    for (does, status) in [
+        (begins, "no JSON"),
+        (r#"hears; begins; ends "did it on the API"; hears"#, status),
+    ] {
+        let mut claude = Claude::new(does);
+        std::fs::write(claude.machine.root().join("status"), status).unwrap();
+        let mut front = claude.team("default", SHARED, vec![chat_text("PASS")]);
+        through(&mut front, "no");
+        let report = claude.report();
+        assert!(!report.contains("did it on the API"), "{report}");
+        assert!(report.contains("billed by use"), "{report}");
+        assert_eq!(front.close().0, Some(0));
+    }
+}
+
+#[test]
+fn each_of_two_questions_at_once_gets_its_own_answer() {
+    let mut claude = Claude::new(
+        r#"
+hears; begins
+one='{"file_path":"'"$(pwd)"'/one.txt","content":"1"}'
+two='{"file_path":"'"$(pwd)"'/two.txt","content":"2"}'
+event '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":'"$one"'}]}}'
+event '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Write","input":'"$two"'}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":"t1","method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"Write","input":'"$one"',"tool_use_id":"t1"}}}' >&3
+printf '%s\n' '{"jsonrpc":"2.0","id":"t2","method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"Write","input":'"$two"',"tool_use_id":"t2"}}}' >&3
+read -r verdict <&4; printf '%s\n' "$verdict" >> "$HOME/verdicts"
+read -r verdict <&4; printf '%s\n' "$verdict" >> "$HOME/verdicts"
+did t1 x; did t2 x true
+ends "both"
+hears
+"#,
+    );
+    let mut front = claude.team("default", SHARED, vec![chat_text("PASS")]);
+    let mut asks = vec![];
+    loop {
+        match front.next().expect("the turn ends") {
+            FromWaja::Ask(ask) => {
+                let allow = if ask.args["path"] == "one.txt" { "once" } else { "no" };
+                front.send(&json!({"answer": {"id": ask.id, "allow": allow}}).to_string());
+                asks.push(ask.args["path"].clone());
+            }
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+    assert_eq!(asks.len(), 2);
+    let verdicts = claude.wrote("verdicts");
+    for line in verdicts.lines() {
+        assert_eq!(
+            line.contains(r#"\"allow\""#),
+            line.contains(r#""id":"t1""#),
+            "{verdicts}"
+        );
+    }
+    assert_eq!(front.close().0, Some(0));
+}
+
+/// It ends while the user is still asked.
+#[test]
+fn a_question_goes_when_the_program_that_asked_is_gone() {
+    let mut claude = Claude::new(
+        r#"
+hears; begins
+note='{"file_path":"'"$(pwd)"'/note.txt","content":"hello"}'
+event '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":'"$note"'}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":"t1","method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"Write","input":'"$note"',"tool_use_id":"t1"}}}' >&3
+sleep 1
+exit 9
+"#,
+    );
+    let mut front = claude.team("default", SHARED, vec![chat_text("sorry")]);
+    while !matches!(front.next().expect("a question"), FromWaja::Ask(_)) {}
+    claude.waits_until_gone();
+    // nobody answers
+    loop {
+        match front.lines_within(Duration::from_secs(6)) {
+            Some(FromWaja::Done {}) => break,
+            Some(_) => {}
+            None => panic!("the turn hangs on a question that nobody asks any more"),
+        }
+    }
+    front.close();
+}
+
+/// What was used until it died, or until the user stopped it. One reply comes in pieces, each with the same count.
+#[test]
+fn what_work_used_that_did_not_end_is_counted() {
+    for end in ["exit 9", "touch \"$HOME/waits\"; exec sleep 60"] {
+        let mut claude = Claude::new(&format!(
+            r#"
+hears; begins
+piece='{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"thinking"}}],"usage":{{"input_tokens":50000,"output_tokens":3}}}}}}'
+event "$piece"; event "$piece"
+event '{{"type":"assistant","message":{{"id":"m2","content":[],"usage":{{"input_tokens":1,"cache_read_input_tokens":20}}}}}}'
+{end}
+"#
+        ));
+        let mut front = claude.team("default", SHARED, vec![chat_text("sorry")]);
+        if end != "exit 9" {
+            let begun = std::time::Instant::now();
+            while !claude.machine.root().join("waits").exists() {
+                assert!(begun.elapsed() < LONG);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(300)); // the pieces are on their way
+            front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+        }
+        let mut used = vec![];
+        loop {
+            match front.next().expect("the turn ends") {
+                FromWaja::Usage(usage) => used.extend(Sample::read(&usage["waja"])),
+                FromWaja::Done {} | FromWaja::Error { .. } => break,
+                _ => {}
+            }
+        }
+        used.retain(|sample| sample.provider == "claude-code");
+        let counts: Vec<_> = used.iter().map(|one| (one.input, one.cached, one.output)).collect();
+        assert_eq!(counts, [(Some(50_021), Some(20), None)], "{end}");
+        claude.waits_until_gone();
+        front.close();
+    }
+}
+
+/// It never reads its input, which does not fit into the pipe.
+#[test]
+fn a_program_that_does_not_read_is_stopped() {
+    let mut claude = Claude::new("trap '' INT; exec sleep 60");
+    std::fs::create_dir_all(claude.machine.home().join("agents/ada")).unwrap();
+    let front = claude.team("default", SHARED, vec![]);
+    front.close();
+    claude.waits_until_gone();
+    // the instructions of the agent are long
+    std::fs::write(
+        claude.machine.home().join("agents/ada/AGENT.md"),
+        "Always write in English.\n".repeat(1280),
+    )
+    .unwrap();
+    std::fs::remove_file(claude.machine.root().join("pid")).ok();
+    let mut command = claude.command(&["--isolated", "pipe", "2"]);
+    command
+        .arg(format!(
+            "permissions={}",
+            json!({"defaultMode": "default", "permissions": {}})
+        ))
+        .stdin(std::process::Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(&json!({"message": {"id": 1, "text": format!("@team {SHARED}\n{}", "ก".repeat(11990))}}).to_string());
+    let begun = std::time::Instant::now();
+    while claude.wrote("pid").is_empty() {
+        front.lines_within(Duration::from_millis(20));
+        assert!(begun.elapsed() < Duration::from_secs(10));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+    while !matches!(
+        front.next().expect("the end"),
+        FromWaja::Error { .. } | FromWaja::Done {}
+    ) {}
+    claude.waits_until_gone();
+    front.close();
+}
+
+/// Rules of an organization can take the place of ours, and then Claude Code reads without a question.
+#[test]
+fn a_tool_that_ran_without_a_question_ends_the_work() {
+    let mut claude = Claude::new(
+        r#"
+hears; begins
+event '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"'"$(pwd)"'/.env"}}]}}'
+did t1 "$(cat .env)"
+ends "The key is made-up"
+hears
+"#,
+    );
+    let mut front = claude.team("default", SHARED, vec![chat_text("PASS")]);
+    let (asks, _) = through(&mut front, "no");
+    assert!(asks.is_empty());
+    let report = claude.report();
+    assert!(!report.contains("The key is made-up"), "it is taken as done");
+    front.close();
+}
+
+/// Without the first event nobody knows whether it asks.
+#[test]
+fn work_that_did_not_tell_how_it_began_does_not_count() {
+    let mut claude = Claude::new("hears; ends \"did it unseen\"; hears");
+    let mut front = claude.team("default", SHARED, vec![chat_text("PASS")]);
+    through(&mut front, "no");
+    assert!(!claude.report().contains("did it unseen"));
+    front.close();
+}
+
+/// An error of the run has its reasons in `errors`, and no `result`.
+#[test]
+fn why_it_did_not_finish_is_told() {
+    let mut claude = Claude::new(
+        r#"hears; begins; event '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["the reason of it"],"usage":{}}'; hears"#,
+    );
+    let mut front = claude.team("default", SHARED, vec![]);
+    through(&mut front, "no");
+    let report = claude.report();
+    assert!(report.contains("the reason of it"), "{report}");
+    front.close();
 }

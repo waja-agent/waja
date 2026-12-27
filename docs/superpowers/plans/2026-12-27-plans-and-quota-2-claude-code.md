@@ -34,6 +34,8 @@
 | How does it take a path? | `Read`, `Edit` and `Write` ask with the whole path, without blanks and `..`. `Grep` and `Glob` ask with the text as it came, take the blanks off its ends and take `..` out of the text ahead of any link |
 | Does a message name files? | Yes: it reads each `@file` in the **last** part of a message by itself, without the gate, and takes a `/` at its beginning for a command. In a part ahead of the last it does neither |
 | Is `grep` in its shell grep? | Here yes. In other sessions it was a function that goes through folders and reads what is hidden, so a `grep` of a folder is judged as a search through it |
+| What marks a tool that was refused or failed? | `is_error: true` on its `tool_result`. One that ran has `false` there or nothing |
+| How does `claude auth status` tell of the API? | `authMethod` is `api_key` and not `claude.ai` or `oauth_token`, with `apiKeySource` beside it |
 | `--max-turns` | It is accepted, though `--help` does not list it, and ends with `error_max_turns` |
 
 ## Review Focus
@@ -124,4 +126,5 @@ Rules:
 - In the form of an agent **ทำงานด้วย**: `Waja` or `Claude Code`, the latter with "ใช้เมื่อหัวหน้าทีมส่งงานให้ แชทกับเอเจนต์นี้โดยตรงยังใช้โมเดลของ Waja". With Claude Code the choice of a model is not shown, and it is emptied. While the switch is off, the form says so and names the place in the settings (a button would ask to throw away what was typed). Whether it is on is read from the state `off` of the quota, so the protocol needs nothing new.
 
 - [x] Tests, pictures in both grounds and at 360, both gates, commit "Choose Claude Code for an agent"
-- [ ] Review of the whole branch. Then the user tries it with their own accounts.
+- [x] Review of the whole branch.
+- [ ] The user tries it with their own accounts.

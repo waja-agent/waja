@@ -3,9 +3,9 @@
 //! tokens are those of every worker.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::future::LocalBoxFuture;
@@ -17,7 +17,7 @@ use waja_core::{App, kernel, paths};
 use waja_ext::tools::{self, Step};
 use waja_ext::{agent, agents, chat, gate};
 use waja_protocol::{Runs, Sample};
-use waja_util::child::Tended;
+use waja_util::child::{Tended, filter};
 use waja_util::text::{shorten, whole};
 use waja_util::{Error, Result};
 
@@ -46,11 +46,17 @@ const GIVEN: [&str; 8] = [
 ];
 /// A day, in milliseconds: the user may take their time to answer.
 const PATIENCE: &str = "86400000";
+/// How long it may take to tell how the user has signed in, and how much of that is read.
+const STATUS: Duration = Duration::from_secs(10);
+const STATUS_BYTES: usize = 1024 * 1024;
 
 const OFF: &str = "Working with Claude Code is switched off. The user can switch it on in the settings, under the plans, or with waja claude on";
 const MISSING: &str =
     "Claude Code is not installed: there is no program claude. npm install -g @anthropic-ai/claude-code";
 const SIGNED_OUT: &str = "Claude Code is not signed in. Run claude auth login in a terminal";
+/// Told on the page with the plans, too.
+pub(crate) const BILLED: &str = "Claude Code is signed in to the API, which is billed by use and has no plan";
+const UNASKED: &str = "Claude Code used a tool without asking Waja, so its work was stopped. The settings of an organization can switch the questions off";
 const CORRECTING: &str = "No tools while you correct your answer. Nothing ran.";
 
 /// The end of each message.
@@ -72,8 +78,10 @@ struct State {
 struct Talk {
     child: Tended,
     door: Door,
-    /// The model it said it works with.
-    model: String,
+    /// The model it said it works with; `None` until it has begun as it was told to.
+    model: Option<String>,
+    /// What each reply of its model has used, by its id, until the count of the whole answer comes.
+    used: BTreeMap<String, Value>,
 }
 
 pub(super) fn setup(setup: &mut Setup) {
@@ -108,16 +116,28 @@ fn error(why: impl Into<String>) -> Error {
     Error::Runtime(why.into())
 }
 
+fn billed() -> Error {
+    error(format!("{BILLED}. Sign in to your plan with claude auth login"))
+}
+
+/// What Claude Code tells of how the user has signed in; `None` when it does not. Whose account it is stands there
+/// too, and is for nobody.
+pub(crate) async fn sign_in(app: &App, program: &Path) -> Option<Value> {
+    let command = [program.display().to_string(), "auth".into(), "status".into()];
+    let answer = filter(&command, app.user_home(), environment(app), "", STATUS_BYTES).await;
+    serde_json::from_slice(&answer.ok()?.text).ok()
+}
+
 /// One message and the answer to it.
 async fn exchange(app: &App, text: &str) -> Result<()> {
     let state = app.state::<State>();
     let kept = state.talk.take();
     let (mut talk, said) = match kept {
         Some(talk) => (talk, text.to_string()),
-        None => (Talk::begin(app)?, format!("{}{text}", briefing(app)?)),
+        None => (Talk::begin(app).await?, format!("{}{text}", briefing(app)?)),
     };
-    let steps = Steps::default();
-    match talk.answer(app, &said, &steps).await {
+    let (steps, begun) = (Steps::default(), Instant::now());
+    match talk.answer(app, &said, &steps, begun).await {
         Ok(text) => {
             state.talk.replace(Some(talk));
             agent::say(app, &text)?;
@@ -125,6 +145,7 @@ async fn exchange(app: &App, text: &str) -> Result<()> {
             agent::keep(app, answer.as_object().cloned().unwrap_or_default())
         }
         Err(why) => {
+            talk.count_the_part(app, begun);
             talk.child.stop().await;
             steps.stopped(app)?;
             Err(why)
@@ -206,6 +227,8 @@ pub(crate) fn environment(app: &App) -> Vec<(String, String)> {
             // what it notes for itself belongs to the other sessions of the user
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("MCP_TOOL_TIMEOUT", PATIENCE),
+            // it would give up on a question after half an hour all the same
+            ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
         ]
         .map(|(name, value)| (name.to_string(), value.to_string())),
     );
@@ -213,32 +236,53 @@ pub(crate) fn environment(app: &App) -> Vec<(String, String)> {
 }
 
 impl Talk {
-    fn begin(app: &App) -> Result<Talk> {
+    async fn begin(app: &App) -> Result<Talk> {
         if !super::allowed(app) {
             return Err(error(OFF));
         }
         let program = paths::find(app, "claude").ok_or_else(|| error(MISSING))?;
+        let cancel = kernel::cancel(app);
+        let status = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
+            status = tokio::time::timeout(STATUS, sign_in(app, &program)) => status.ok().flatten(),
+        };
+        // one that does not tell it here may still say so when it begins
+        if let Some(status) = status {
+            if status["loggedIn"] == false {
+                return Err(error(SIGNED_OUT));
+            }
+            if bills_the_api(&status) {
+                return Err(billed());
+            }
+        }
         let door = Door::open()?;
         let args = arguments(app, door.folder())?;
         let child = Tended::spawn(&program, &args, &environment(app), &app.cwd())?;
         Ok(Talk {
             child,
             door,
-            model: String::new(),
+            model: None,
+            used: BTreeMap::new(),
         })
     }
 
     /// Sends a message and sees to what Claude Code asks, until it has answered.
-    async fn answer(&mut self, app: &App, text: &str, steps: &Steps) -> Result<String> {
-        let begun = Instant::now();
+    async fn answer(&mut self, app: &App, text: &str, steps: &Steps, begun: Instant) -> Result<String> {
         // In the last part, and there alone, Claude Code reads each `@file` by itself without a question, and takes
         // a `/` at the beginning for a command.
         let content = json!([{"type": "text", "text": text}, {"type": "text", "text": BEGIN}]);
         let said = json!({"type": "user", "message": {"role": "user", "content": content}});
-        if self.child.write(&said.to_string()).await.is_err() {
+        let cancel = kernel::cancel(app);
+        // a program that does not read holds up a long message
+        let sent = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
+            sent = async { self.child.write(&said.to_string()).await } => sent,
+        };
+        if sent.is_err() {
             return Err(self.gone().await);
         }
-        let cancel = kernel::cancel(app);
         let mut judged = FuturesUnordered::new();
         loop {
             let line = tokio::select! {
@@ -264,14 +308,27 @@ impl Talk {
             match event["type"].as_str() {
                 Some("system") if event["subtype"] == "init" => {
                     fits(&event)?;
-                    self.model = event["model"].as_str().unwrap_or_default().into();
+                    self.model = Some(event["model"].as_str().unwrap_or_default().into());
                 }
-                Some("assistant") => steps.called(app, &event)?,
+                // before that nobody knows whether it asks
+                Some("assistant" | "user" | "result") if self.model.is_none() => {
+                    return Err(error(
+                        "Claude Code did not tell how it began, so Waja cannot tell whether it asks",
+                    ));
+                }
+                Some("assistant") => {
+                    let reply = &event["message"];
+                    if let Some(id) = reply["id"].as_str() {
+                        self.used.insert(id.into(), reply["usage"].clone());
+                    }
+                    steps.called(app, &event)?;
+                }
                 Some("user") => steps.answered(app, &event)?,
                 Some("rate_limit_event") => {
                     let _ = kept::keep(app, &event["rate_limit_info"]); // the work goes on without the numbers
                 }
                 Some("result") => {
+                    self.used.clear();
                     self.count(app, &event["usage"], begun);
                     return outcome(&event);
                 }
@@ -285,12 +342,25 @@ impl Talk {
         error(format!("Claude Code ended without an answer ({how})"))
     }
 
+    /// What was used for an answer that did not come. What the model wrote is not among it: that is told at the
+    /// end alone.
+    fn count_the_part(&mut self, app: &App, begun: Instant) {
+        let used = std::mem::take(&mut self.used);
+        if used.is_empty() {
+            return;
+        }
+        let sum = |name: &str| used.values().filter_map(|usage| usage[name].as_u64()).sum::<u64>();
+        let names = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+        let usage: Value = names.map(|name| (name, sum(name))).into_iter().collect();
+        self.count(app, &usage, begun);
+    }
+
     fn count(&self, app: &App, usage: &Value, begun: Instant) {
         let tokens = |name: &str| usage[name].as_u64();
         let cached = tokens("cache_read_input_tokens").unwrap_or(0);
         let sample = Sample {
             provider: PROVIDER.into(),
-            model: self.model.clone(),
+            model: self.model.clone().unwrap_or_default(),
             kind: "chat".into(),
             ms: begun.elapsed().as_millis() as u64,
             // without what comes from the cache, which is part of it elsewhere
@@ -329,6 +399,8 @@ fn fits(init: &Value) -> Result<()> {
         "it does not reach the gate of Waja".into()
     } else if !asks {
         "it would not ask before it uses a tool".into()
+    } else if bills_the_api(init) {
+        return Err(billed());
     } else {
         return Ok(());
     };
@@ -337,9 +409,19 @@ fn fits(init: &Value) -> Result<()> {
     )))
 }
 
+/// Whether the work would be billed by use, as far as Claude Code tells it: `claude auth status` with how the user
+/// has signed in, and the beginning of its work with where its key is from.
+pub(crate) fn bills_the_api(told: &Value) -> bool {
+    let is_another = |name: &str, plans: &[&str]| told[name].as_str().is_some_and(|how| !plans.contains(&how));
+    is_another("authMethod", &["claude.ai", "oauth_token", "none"]) || is_another("apiKeySource", &["none"])
+}
+
 /// The answer, or why there is none.
 fn outcome(result: &Value) -> Result<String> {
-    let text = result["result"].as_str().unwrap_or_default().trim();
+    let errors = result["errors"].as_array().into_iter().flatten();
+    let errors: Vec<&str> = errors.filter_map(Value::as_str).collect();
+    let errors = errors.join("\n");
+    let text = result["result"].as_str().unwrap_or(&errors).trim();
     let kind = result["subtype"].as_str().unwrap_or_default();
     if result["is_error"] != true && kind == "success" {
         return Ok(text.into());
@@ -359,6 +441,8 @@ fn outcome(result: &Value) -> Result<String> {
 #[derive(Default)]
 struct Steps {
     open: RefCell<BTreeMap<String, Step>>,
+    /// The ids of the calls that may run.
+    allowed: RefCell<HashSet<String>>,
     /// What it wrote last. It is the answer, unless a tool follows.
     wrote: RefCell<String>,
 }
@@ -400,8 +484,12 @@ impl Steps {
     fn answered(&self, app: &App, event: &Value) -> Result<()> {
         for part in event["message"]["content"].as_array().into_iter().flatten() {
             let id = part["tool_use_id"].as_str().unwrap_or_default();
+            let (is_result, went_well) = (part["type"] == "tool_result", part["is_error"] != true);
+            if is_result && went_well && !self.allowed.borrow().contains(id) {
+                return Err(error(UNASKED));
+            }
             let step = self.open.borrow_mut().remove(id);
-            let Some(step) = step.filter(|_| part["type"] == "tool_result") else {
+            let Some(step) = step.filter(|_| is_result) else {
                 continue;
             };
             let content = &part["content"];
@@ -412,7 +500,7 @@ impl Steps {
                 .chain(parts.filter_map(|part| part["text"].as_str()))
                 .collect();
             step.output.replace(shorten(&texts.join("\n"), tools::LIMIT));
-            tools::finish(app, &step, Some(part["is_error"] != true))?;
+            tools::finish(app, &step, Some(went_well))?;
         }
         Ok(())
     }
@@ -455,6 +543,8 @@ async fn judge(app: &App, asked: Asked, steps: &Steps) -> Result<()> {
     };
     if refused.is_some() {
         step.mark_blocked();
+    } else {
+        steps.allowed.borrow_mut().insert(asked.id.clone());
     }
     asked.answer(refused.as_deref()).await;
     Ok(())

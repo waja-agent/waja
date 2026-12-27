@@ -379,7 +379,9 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
                 *model = id;
                 provider.extras.insert(llm::PICKED.into(), true.into());
             }
-            if provider.api == "chat" {
+            // a plan that the user signs in to refuses another tier with an error
+            let takes_tier = llm::takes_effort(provider) && !provider.sign_in;
+            if llm::takes_effort(provider) && (takes_tier || !inference.fast) {
                 if let Some(effort) = inference.effort {
                     provider.body.insert("reasoning_effort".into(), json!(effort));
                 }

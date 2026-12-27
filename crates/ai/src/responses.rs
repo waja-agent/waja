@@ -201,6 +201,7 @@ impl Protocol for Responses {
             items: Vec::new(),
             usage: Map::new(),
             truncated: false,
+            ended: false,
         })
     }
 }
@@ -214,6 +215,8 @@ struct ResponsesDecoder {
     items: Vec<Value>,
     usage: Map<String, Value>,
     truncated: bool,
+    /// Whether the API has said that this is all. A reply without that is a part of one.
+    ended: bool,
 }
 
 /// The text of a message item.
@@ -320,10 +323,12 @@ impl Decoder for ResponsesDecoder {
             "response.function_call_arguments.delta" => vec![StreamEvent::ToolCallDelta],
             "response.output_item.done" => self.whole(&event["item"]),
             "response.completed" => {
+                self.ended = true;
                 self.count(&response["usage"]);
                 Vec::new()
             }
             "response.incomplete" => {
+                self.ended = true;
                 self.count(&response["usage"]);
                 match text(&response["incomplete_details"], "reason") {
                     "content_filter" => {
@@ -338,6 +343,10 @@ impl Decoder for ResponsesDecoder {
             "error" => return Err(self.failure(event.get("error").filter(|e| e.is_object()).unwrap_or(&event))),
             _ => Vec::new(),
         })
+    }
+
+    fn has_ended(&self) -> bool {
+        self.ended
     }
 
     /// The reply as far as it came. A call that was cut is none.

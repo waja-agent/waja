@@ -277,12 +277,21 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             s.unfold(Some(Step::Model), tx);
         },
     )));
-    menu.separator()
+    menu = menu
+        .separator()
         .item(submenu("Effort", Sub::Effort, efforts, open).shortcut(effort(s)))
         .separator()
-        .item(submenu("More models", Sub::More, rest, open))
-        .separator()
-        .group_label("Fast mode")
-        .custom(fast_switch(on, s.shell.composer().inference.fast, blue))
-        .build_overlay(&on.kit, over);
+        .item(submenu("More models", Sub::More, rest, open));
+    // a plan that the user signs in to takes no other tier
+    let own_tier = s
+        .shell
+        .setup()
+        .is_some_and(|setup| s.shell.takes_sign_in(&setup.provider));
+    if !own_tier {
+        menu =
+            menu.separator()
+                .group_label("Fast mode")
+                .custom(fast_switch(on, s.shell.composer().inference.fast, blue));
+    }
+    menu.build_overlay(&on.kit, over);
 }

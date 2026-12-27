@@ -489,7 +489,8 @@ impl Shell {
     /// Whether the provider does not take the key, as far as its answer says so.
     pub fn refuses_key(&self) -> bool {
         let says = |status: &str| self.no_models().is_some_and(|why| why.contains(status));
-        says(" answered 401") || says(" answered 403")
+        // a sign-in that has ended is told in words
+        says(" answered 401") || says(" answered 403") || says("Sign in again")
     }
 
     /// Whether the setup was told since the last change.

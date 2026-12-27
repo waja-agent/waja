@@ -565,6 +565,7 @@ impl Shell {
         self.ask(Question::Setup, way);
         if provider {
             self.forget_models();
+            self.forget_quota();
             if self.page == Page::Setup {
                 self.ask(Question::Providers, way);
             }

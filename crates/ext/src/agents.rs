@@ -135,7 +135,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 model.clone_from(&wanted.id);
             }
             // the effort was picked for the model of the agent, and goes with it
-            if !gone && !wanted.effort.is_empty() && provider.api == "chat" {
+            if !gone && !wanted.effort.is_empty() && llm::takes_effort(provider) {
                 let before = provider.body.insert(EFFORT.into(), json!(wanted.effort));
                 provider.extras.insert(BEFORE.into(), before.unwrap_or_default());
             }

@@ -1,5 +1,6 @@
 //! Where `waja` is, and where the programs of the user are. An app that was not started in a terminal
-//! does not know the second: the login shell of the user is asked for its `PATH`.
+//! does not know the second: the login shell of the user is asked for its `PATH`, and for the folders in which
+//! the user keeps the settings of Claude Code and Codex, if these are others than the usual ones.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::net::UnixStream;
@@ -53,18 +54,22 @@ pub fn children(of: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     all.collect()
 }
 
-/// What the shell runs. Its files may print anything around it, but not this mark.
-const ASK: &str = r#"printf "\036%s\036" "$PATH""#;
+/// What the shell is asked for beside `PATH`. Without them these programs seem not to be signed in.
+const FOLDERS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+/// What the shell runs. Its files may print anything around it, but not this mark. Each shell has rules of its
+/// own for a variable that is not set, so another one looks for these. `PATH` need not be exported.
+const ASK: &str = r#"/bin/sh -c 'printf "\036%s\037%s\037%s\036" "$1" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"' sh "$PATH""#;
 const MARK: u8 = 0x1e;
+const BETWEEN: char = '\u{1f}';
 
-/// The `PATH` that `shell` has when the user opens a terminal; `None` when it gives none within
+/// The `PATH` and the [`FOLDERS`] that `shell` has when the user opens a terminal; `None` when it gives none within
 /// `limit`. What else it prints is kept nowhere. A shell that does not end in time is ended with all
 /// it runs. What one that answered left in the background belongs to the user and stays.
 ///
 /// Under a controlling terminal, as with `cargo run`, zsh stops, as it is not the program in front
 /// there: the limit passes, the answer is `None`, and [`USUAL`] is used. An app that was started
 /// from Finder has no such terminal.
-pub fn path(shell: &Path, limit: Duration) -> Option<String> {
+pub fn asked(shell: &Path, limit: Duration) -> Option<Vec<(String, String)>> {
     let until = Instant::now() + limit;
     let (output, stdout) = stream().ok()?;
     let mut command = Command::new(shell);
@@ -83,11 +88,15 @@ pub fn path(shell: &Path, limit: Duration) -> Option<String> {
         .stderr(Stdio::null());
     let mut child = start(&mut command).ok()?;
     drop(command); // it holds the end of the output that is the shell's
-    let path = marked(&output, until);
-    if path.is_none() || !ended(&mut child, until) {
+    let told = marked(&output, until);
+    if told.is_none() || !ended(&mut child, until) {
         end_group(&mut child);
     }
-    path
+    let told = told?;
+    let names = ["PATH"].into_iter().chain(FOLDERS);
+    let all = names.zip(told.split(BETWEEN)).filter(|(_, value)| !value.is_empty());
+    let all: Vec<_> = all.map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    all.iter().any(|(name, _)| name == "PATH").then_some(all)
 }
 
 /// Reads until something stands between two marks: not nothing, and no more than one line.

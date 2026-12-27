@@ -231,6 +231,11 @@ impl Front {
         }
     }
 
+    pub fn lines_within(&mut self, time: Duration) -> Option<FromWaja> {
+        let line = self.lines.recv_timeout(time).ok()?;
+        Some(decode_from(&line).unwrap())
+    }
+
     /// Closes the input and waits for the process to end, at most [`ENDS`]. Gives what it still said
     /// and what it wrote to stderr.
     pub fn close(mut self) -> (Option<i32>, Vec<FromWaja>, String) {

@@ -388,3 +388,58 @@ fn a_question_is_asked_once_until_it_is_answered() {
     assert_eq!(d.shell.quota().map(<[_]>::len), Some(3));
     call(&d.act(Action::ReadQuota), "query quota");
 }
+
+const GO: &str = r#"{"setup":{"provider":"waja-go","model":"m","url":"https://opencode.ai/inference/go/v1","key":"set","ready":true}}"#;
+
+/// The page still says that there is no key once there is one.
+#[test]
+fn a_new_key_of_opencode_go_is_seen_beside_the_quota() {
+    let mut w = page(WIDE, GO, "missing");
+    let asked = asks(&mut w, WIDE);
+    w.answer(asked, Ok(NOTHING));
+    w.settle();
+    press(&mut w, "connect-go");
+    w.did();
+    w.act(Action::SetKey {
+        provider: "waja-go".into(),
+        key: waja_app::port::Secret::new("made-up".into()),
+    });
+    let effects = w.did();
+    let set = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Call { call, .. } => Some(*call),
+            _ => None,
+        })
+        .unwrap();
+    w.answer(set, Ok(OK));
+    w.settle();
+    let mut all = answers(&mut w, GO, "missing");
+    all.extend(w.did());
+    let brief = brief(&all);
+    assert!(brief.iter().any(|one| one == "query quota"), "{brief:?}");
+    assert!(!w.says_it("ยังไม่มี key ของ OpenCode Go"), "{:?}", w.texts());
+}
+
+#[test]
+fn a_sign_in_that_has_ended_is_not_told_as_signed_in() {
+    let mut w = page(WIDE, SIGNED_IN, "set");
+    asks(&mut w, WIDE);
+    w.models(Err("Your ChatGPT sign-in has ended. Sign in again"));
+    w.settle();
+    assert!(w.says_it(words::SIGN_IN_REFUSED) || !w.says_it(words::SIGNED_IN));
+}
+
+#[test]
+fn a_plan_offers_the_effort_and_no_fast_mode() {
+    let mut w = page(WIDE, SIGNED_IN, "set");
+    w.act(Action::Page(Page::Chat));
+    w.settle();
+    w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.models(Ok(r#"{"models":["gpt-5"]}"#));
+    assert!(!w.says_it("Enable fast mode"), "{:?}", w.texts());
+    w.press("menuitem", "Effort");
+    w.press("menuitemcheckbox", "High");
+    let picked = w.rt.state.shell.composer().inference.effort.clone();
+    assert_eq!(picked.as_deref(), Some("high"));
+}

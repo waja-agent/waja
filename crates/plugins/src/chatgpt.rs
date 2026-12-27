@@ -5,7 +5,7 @@
 //! address gets none.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
@@ -38,6 +38,11 @@ const BARRED_SAYS: &str = "Your ChatGPT plan cannot be used in other programs (s
 /// The pass that went with the last request. When it is refused another process may have kept a newer one.
 #[derive(Default)]
 struct Sent(RefCell<Option<String>>);
+
+/// What the models reasoned and the API does not take back any more, as after a change of the account. Each step
+/// of a turn gets a new copy of the conversation, in which it stands again.
+#[derive(Default)]
+struct Refused(RefCell<HashSet<String>>);
 
 fn setup(setup: &mut Setup) -> Result<()> {
     let preset = json!({
@@ -88,11 +93,16 @@ fn models<'a>(app: &'a App, call: &'a mut Call<'_, Provider, Vec<String>>) -> Lo
             return Ok(());
         }
         let provider = call.args.clone();
-        let response = llm::fetch(app, &provider, "/models", None).await.map_err(explained)?;
-        let list = llm::json(app, &provider, response).await?;
+        let mut response = llm::fetch(app, &provider, "/models", None).await;
+        if response.is_err() && llm::last_status(app) == Some(401) {
+            renew(app).await?;
+            response = llm::fetch(app, &provider, "/models", None).await;
+        }
+        let list = llm::json(app, &provider, response.map_err(explained)?).await?;
         let Some(models) = list.get("models").and_then(Value::as_array) else {
             return Err(Error::Runtime(format!("{} listed no models", provider.name)));
         };
+        llm::learn_windows(app, models, "slug");
         let mut ids: Vec<String> = models
             .iter()
             .filter(|model| model["visibility"] == "list")
@@ -112,14 +122,17 @@ fn sends_kept(exchange: &Exchange) -> bool {
     })
 }
 
-/// Removes it from the conversation in memory, for this process; the saved chat still holds it.
-fn drop_kept(messages: &Messages) {
+/// Removes what `goes` of it from the conversation in memory, for this process; the saved chat still holds it.
+fn drop_kept(messages: &Messages, mut goes: impl FnMut(String) -> bool) {
     for message in messages.borrow_mut().iter_mut() {
         let Some(Value::Object(extras)) = message.get_mut("_extras") else {
             continue;
         };
-        if extras.remove(KEPT).is_some() && extras.is_empty() {
-            message.remove("_extras");
+        if extras.get(KEPT).is_some_and(|kept| goes(kept["items"].to_string())) {
+            extras.remove(KEPT);
+            if extras.is_empty() {
+                message.remove("_extras");
+            }
         }
     }
 }
@@ -133,6 +146,12 @@ fn explained(error: Error) -> Error {
     }
 }
 
+/// Another pass in place of the one that was refused before its time.
+async fn renew(app: &App) -> Result<()> {
+    let sent = app.state::<Sent>().0.borrow().clone();
+    sign_in::fresh(app, sent.as_deref()).await
+}
+
 /// The reply of the Responses API. A pass that is refused before its time is renewed once. What the model
 /// reasoned holds only for the conversation it came from: once the API turns that down the conversation goes
 /// on without it.
@@ -142,15 +161,24 @@ fn responses(app: &App, exchange: Exchange) -> LocalBoxFuture<'_, Result<Message
         let refused = |done: &Result<Message>, status| {
             matches!(done, Err(Error::Runtime(_))) && llm::last_status(app) == Some(status)
         };
+        let known = app.state::<Refused>();
+        drop_kept(&exchange.messages, |kept| known.0.borrow().contains(&kept));
         let mut done = llm::stream(app, &exchange, &Responses, None).await;
         if own && refused(&done, 401) {
-            let sent = app.state::<Sent>().0.borrow().clone();
-            sign_in::fresh(app, sent.as_deref()).await?;
+            renew(app).await?;
             done = llm::stream(app, &exchange, &Responses, None).await;
         }
         if refused(&done, 400) && sends_kept(&exchange) {
-            drop_kept(&exchange.messages);
+            let mut dropped = HashSet::new();
+            drop_kept(&exchange.messages, |kept| {
+                dropped.insert(kept);
+                true
+            });
             done = llm::stream(app, &exchange, &Responses, None).await;
+            // a request that is wrong without it too was refused for another reason
+            if !refused(&done, 400) {
+                known.0.borrow_mut().extend(dropped);
+            }
         }
         if own { done.map_err(explained) } else { done }
     })

@@ -1991,6 +1991,9 @@ impl Language {
             }
             "Claude Code tells what is left only while it works" => "ตัวเลขจะขึ้นหลังเอเจนต์ทำงานด้วย Claude Code ครั้งแรก",
             "Claude Code did not answer" => "Claude Code ไม่ตอบ ลองอ่านใหม่",
+            "Claude Code is signed in to the API, which is billed by use and has no plan" => {
+                "Claude Code ล็อกอินไว้กับ API ซึ่งคิดเงินตามที่ใช้และไม่มีแผน เปิดเทอร์มินัลแล้วล็อกอินด้วยแผนของคุณ"
+            }
             "OpenCode Zen does not tell what is left" => "ผู้ให้บริการไม่เปิดให้อ่านยอดคงเหลือ",
             _ => return None,
         };

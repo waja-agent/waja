@@ -10,6 +10,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
+/// How long to wait for a line of a [`Pipe`] whose program has ended.
+const LAST: Duration = Duration::from_millis(50);
+
 pub struct Pipe {
     child: Child,
     lines: Lines<BufReader<ChildStdout>>,
@@ -55,13 +58,29 @@ impl Pipe {
             .ok_or_else(|| Error::Runtime("Worker exited without completing its task".into()))
     }
 
-    /// EOF interrupts the peer's active turn. Give it time to shut its own tools down.
-    pub async fn close(mut self) -> Result<()> {
+    /// EOF interrupts the peer's active turn. Give it time to shut its own tools down. `heard` gets what it still
+    /// says meanwhile.
+    pub async fn close(mut self, mut heard: impl FnMut(&str)) -> Result<()> {
         drop(self.child.stdin.take());
-        if tokio::time::timeout(Duration::from_secs(3), self.child.wait())
-            .await
-            .is_err()
-        {
+        let (child, lines) = (&mut self.child, &mut self.lines);
+        let ends = async {
+            let ended = loop {
+                tokio::select! {
+                    biased;
+                    line = lines.next_line() => match line {
+                        Ok(Some(line)) => heard(&line),
+                        _ => break child.wait().await,
+                    },
+                    ended = child.wait() => break ended,
+                }
+            };
+            // what it wrote last may lie there still, and who has its output from it may keep that open
+            while let Ok(Ok(Some(line))) = tokio::time::timeout(LAST, lines.next_line()).await {
+                heard(&line);
+            }
+            ended
+        };
+        if tokio::time::timeout(Duration::from_secs(3), ends).await.is_err() {
             self.child.kill().await?;
         }
         Ok(())

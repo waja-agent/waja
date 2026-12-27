@@ -321,6 +321,13 @@ fn claude_code_without_numbers_says_what_the_user_can_do() {
     for (script, kept, state, help) in [
         (out, kept, QuotaState::SignedOut, Some("claude auth login")),
         ("exit 1", kept, QuotaState::Unreadable, None),
+        // signed in, but to what is billed by use
+        (
+            r#"echo '{"loggedIn":true,"authMethod":"api_key","apiKeySource":"ANTHROPIC_API_KEY"}'"#,
+            kept,
+            QuotaState::Unreadable,
+            Some("claude auth login"),
+        ),
         ("echo s3cret", kept, QuotaState::Unreadable, None),
         (SIGNED_IN, "", QuotaState::Unreadable, None),
         (SIGNED_IN, "{broken", QuotaState::Unreadable, None),
@@ -348,4 +355,32 @@ fn claude_code_is_not_asked_while_it_is_switched_off() {
     std::fs::remove_file(world.boot().home.join("claude-code.json")).unwrap();
     assert_eq!(claude(&world).state, QuotaState::Off);
     assert!(!started.exists());
+}
+
+#[test]
+fn nothing_that_codex_started_goes_on_once_it_was_given_up() {
+    // as npm installs it: a program that starts the real one, and waits for it
+    let world = with_codex("sleep 47 & echo $! > \"$HOME/child\"; wait");
+    let mut boot = world.boot();
+    let child = boot.user_home.join("child");
+    boot.argv = vec!["query".into(), "quota".into()];
+    let programs = world.dir.path().join("programs").display().to_string();
+    boot.env.insert("PATH".into(), format!("{programs}:/usr/bin:/bin"));
+    let app = boot::boot(boot, &TABLE, None).unwrap();
+    llm::set_transport(&app, silent() as Rc<dyn Transport>);
+    let code = run(async { kernel::run(&app, app.argv()).await.unwrap() });
+    assert_eq!(code, 0);
+    let pid = std::fs::read_to_string(child).unwrap();
+    let pid = pid.trim();
+    let kill = |signal: &str| {
+        std::process::Command::new("/bin/kill")
+            .args([signal, pid])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let lives = kill("-0");
+    kill("-9");
+    assert!(!lives, "the program that codex started still runs");
 }

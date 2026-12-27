@@ -83,6 +83,13 @@ impl Shell {
         }
     }
 
+    /// A key may be that of another plan now, whose numbers are not those that were told.
+    pub(super) fn forget_quota(&mut self) {
+        self.plans.left = None;
+        self.calls.forget(Question::Quota);
+        self.failed.remove(Question::Quota);
+    }
+
     pub(super) fn learn_quota(&mut self, plans: Vec<Quota>) {
         self.plans.left = Some(plans);
         if !self.is_letting_claude() {

@@ -52,6 +52,10 @@ pub trait Decoder {
     fn push(&mut self, data: &str) -> Result<Vec<StreamEvent>, LlmError>;
     /// The reply as far as it came; may be called at any point.
     fn finish(&mut self) -> Result<Finished, LlmError>;
+    /// Whether the reply has come to its end, for an API that says so. Without that the end of the body is one.
+    fn has_ended(&self) -> bool {
+        true
+    }
 }
 
 /// Whether an HTTP status is one that another try can get past.
@@ -70,7 +74,13 @@ pub fn http_error(provider: &str, status: u16, headers: &[(String, String)], bod
     } else {
         LlmErrorKind::Rejected
     };
-    let mut error = LlmError::new(kind, format!("{provider} answered {status}: {}", excerpt(body)));
+    let mut said = excerpt(body);
+    // the code of an error tells what it means, wherever it stands
+    let whole: Value = serde_json::from_slice(body).unwrap_or_default();
+    if let Some(code) = whole["error"]["code"].as_str().filter(|code| !said.contains(code)) {
+        said.push_str(&format!(" ({code})"));
+    }
+    let mut error = LlmError::new(kind, format!("{provider} answered {status}: {said}"));
     error.status = Some(status);
     error.retry_after = headers
         .iter()
@@ -127,6 +137,14 @@ pub async fn decode(
             LlmErrorKind::Rejected,
             format!("{provider} answered without a stream: {}", excerpt(&head)),
         ));
+    }
+    if !decoder.has_ended() {
+        let mut error = LlmError::new(
+            LlmErrorKind::Unavailable,
+            format!("{provider} ended its answer in the middle"),
+        );
+        error.partial = decoder.finish().ok().map(|f| f.message);
+        return Err(error);
     }
     decoder.finish()
 }

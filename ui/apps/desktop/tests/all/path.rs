@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use waja_desktop::path::{children, path, waja};
+use waja_desktop::path::{asked, children, waja};
 
 use crate::{Folder, LIMIT, alive, until};
 
@@ -10,6 +10,30 @@ const GIVEN_UP: Duration = Duration::from_millis(3500);
 
 /// Runs what the app asks, as a shell does that gets `-l -i -c <text>`, with this `PATH`.
 const ASK: &str = r#"PATH='/opt/my tools/bin:/usr/bin:/bin'; eval "$4""#;
+
+/// The `PATH` alone.
+fn path(shell: &std::path::Path, limit: Duration) -> Option<String> {
+    let all = asked(shell, limit)?;
+    all.into_iter().find(|(name, _)| name == "PATH").map(|(_, value)| value)
+}
+
+/// Who keeps the settings of Claude Code or Codex in another folder is signed in there alone.
+#[test]
+fn the_folders_that_the_shell_names_come_with_the_path() {
+    let folder = Folder::new();
+    let told = |set: &str| asked(&folder.script("shell", &format!("{set}\n{ASK}")), LIMIT).unwrap();
+    let path = ("PATH", "/opt/my tools/bin:/usr/bin:/bin");
+    assert_eq!(told(""), crate::pairs(&[path]));
+    assert_eq!(
+        told("export CODEX_HOME='/my codex' SECRET_KEY=x"),
+        crate::pairs(&[path, ("CODEX_HOME", "/my codex")])
+    );
+    assert_eq!(
+        told("set -u; export CLAUDE_CONFIG_DIR=/claude"),
+        crate::pairs(&[path, ("CLAUDE_CONFIG_DIR", "/claude")]),
+        "also in a shell that takes a name without a value for an error"
+    );
+}
 
 #[test]
 fn the_path_is_read_past_what_a_shell_prints() {
@@ -25,7 +49,8 @@ fn the_path_is_read_past_what_a_shell_prints() {
     );
     let shell = folder.script("shell", &body);
     assert_eq!(path(&shell, LIMIT).as_deref(), Some("/opt/my tools/bin:/usr/bin:/bin"));
-    assert_eq!(folder.read("args"), "-l\n-i\n-c\nprintf \"\\036%s\\036\" \"$PATH\"\n");
+    let args = folder.read("args");
+    assert!(args.starts_with("-l\n-i\n-c\n/bin/sh -c '"), "{args}");
     assert!(!alive(&folder.pids()[0]), "the shell was waited for");
 }
 
