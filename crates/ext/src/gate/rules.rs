@@ -8,6 +8,8 @@ mod paths;
 pub(super) mod text;
 mod verdict;
 
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use regex_lite::Regex;
@@ -38,11 +40,7 @@ pub(crate) struct Anchors {
 
 /// What a call does, as far as rules can tell.
 pub(crate) enum Deed<'a> {
-    Command {
-        text: &'a str,
-        folder: &'a Path,
-        home: &'a Path,
-    },
+    Command(Box<Command<'a>>),
     /// A tool for files, with the full paths it was given.
     Files {
         tool: &'a str,
@@ -62,6 +60,40 @@ pub(crate) enum Deed<'a> {
     Agents(Vec<Vec<String>>),
     /// Any other tool, by its name in Waja.
     Other(&'a str),
+}
+
+/// What is typed into a shell, and where.
+#[derive(Default)]
+pub(crate) struct Command<'a> {
+    pub text: &'a str,
+    /// What of the text was typed before, and is no part of this call.
+    pub before: &'a str,
+    /// Where the shell is, the folder of the chat and the home of the user.
+    pub folder: PathBuf,
+    pub work: PathBuf,
+    pub home: PathBuf,
+    parts: OnceCell<Parts>,
+    /// The files that it names, and those that it may change.
+    named: [OnceCell<Named>; 2],
+}
+
+/// The commands in a text.
+struct Parts {
+    new: Vec<text::Part>,
+    pieces: Vec<String>,
+    folders: Vec<PathBuf>,
+    /// Whether nobody can tell all the folders it goes to.
+    lost: bool,
+}
+
+/// Files that a command is about.
+#[derive(Default)]
+struct Named {
+    files: Vec<PathBuf>,
+    /// What it takes with all that is in it.
+    whole: Vec<PathBuf>,
+    /// Whether it names more of them in a folder that nobody knows.
+    lost: bool,
 }
 
 /// The tools of Claude Code that Waja has too, by other names.
@@ -121,11 +153,16 @@ impl Rule {
         let allows = self.effect == Effect::Allow;
         match (&self.what, deed) {
             (What::Tool(name), Deed::App { server, tool }) => app(name, server, *tool, allows),
-            (What::Tool(name), deed) => names(deed).iter().any(|tool| text::wild(name, tool)),
-            (What::Command(rule), Deed::Command { text, .. }) if allows => text::wild(rule, text),
-            (What::Command(rule), Deed::Command { text, .. }) => {
-                text::pieces(text).iter().any(|piece| text::wild(rule, piece))
-                    || !rule.contains('*') && *rule == text::plain(text)
+            (What::Tool(name), deed) => {
+                names(deed).iter().any(|tool| text::wild(name, tool))
+                    // to write a file is to edit it
+                    || !allows && name == "Edit" && matches!(deed, Deed::Command(command) if command.writes())
+            }
+            (What::Command(rule), Deed::Command(command)) if allows => text::wild(rule, command.text),
+            (What::Command(rule), Deed::Command(command)) => {
+                let mut pieces = command.parts().pieces.iter();
+                pieces.any(|piece| text::runs(rule, piece, text::wild))
+                    || !rule.contains('*') && *rule == text::plain(command.text)
             }
             (
                 What::Files { writes, places },
@@ -141,10 +178,11 @@ impl Rule {
                     meant && named.iter().any(|path| places.have(path))
                 }
             }
-            (What::Files { writes, places }, Deed::Command { text, folder, home }) if !allows => {
-                in_command(text, folder, home, *writes)
-                    .iter()
-                    .any(|path| places.have(path))
+            (What::Files { writes, places }, Deed::Command(command)) if !allows => {
+                let named = command.named(*writes);
+                named.lost
+                    || named.files.iter().any(|path| places.have(path))
+                    || named.whole.iter().any(|path| places.holds(path))
             }
             (What::Site(sites), Deed::Url(url)) => host(url).is_some_and(|host| sites.is_match(&host)),
             (What::Skill(rule), Deed::Skill(name)) => text::wild(rule, name),
@@ -290,7 +328,7 @@ fn by_value(tool: &str, inner: &str) -> bool {
 /// The names in Claude Code of the tool that does this.
 fn names<'a>(deed: &Deed<'a>) -> Vec<&'a str> {
     match deed {
-        Deed::Command { .. } => vec!["Bash"],
+        Deed::Command(_) => vec!["Bash"],
         Deed::Files { tool, .. } => match *tool {
             "read" => vec!["Read"],
             "glob" => vec!["Glob"],
@@ -379,35 +417,81 @@ fn host(url: &str) -> Option<String> {
     Some(url.host_str()?.trim_end_matches('.').to_lowercase())
 }
 
-/// The files that a command names, or those of them that it may change. A bare word that stands for no file is not
-/// one that it reads: `status` in `git status`.
-fn in_command(command: &str, folder: &Path, home: &Path, changed: bool) -> Vec<PathBuf> {
-    let parts = text::parts(command);
-    let folders = text::folders(&parts, folder, home);
-    let mut found = Vec::new();
-    for part in &parts {
-        let mut names: Vec<&str> = part.to.iter().map(String::as_str).collect();
-        if !changed {
-            names.extend(part.from.iter().map(String::as_str));
-        }
-        if !(changed && reads(part.innermost())) {
-            names.extend(part.names());
-        }
-        for name in names.into_iter().flat_map(paths::braces) {
-            let looks_so = changed || name.contains(['/', '.', '~', '$', '*', '?', '[']);
-            for folder in &folders {
-                let path = text::at(folder, &name, home);
-                if !looks_so && path.symlink_metadata().is_err() {
-                    continue;
+impl Command<'_> {
+    fn parts(&self) -> &Parts {
+        self.parts.get_or_init(|| {
+            let mut new = text::parts(self.text);
+            let (folders, lost) = text::folders(&new, &self.folder, &self.work, &self.home);
+            let mut pieces = text::texts(&new);
+            if !self.before.is_empty() {
+                let before = text::parts(self.before);
+                new.retain(|part| !before.contains(part));
+                let known: HashSet<String> = text::texts(&before).into_iter().collect();
+                pieces.retain(|piece| !known.contains(piece));
+            }
+            Parts {
+                new,
+                pieces,
+                folders,
+                lost,
+            }
+        })
+    }
+
+    /// Whether it surely writes a file.
+    fn writes(&self) -> bool {
+        self.parts().new.iter().any(text::Part::writes)
+    }
+
+    /// The files that it names, or with `changed` those of them that it may change. A bare word that stands for no
+    /// file is not one that it reads: `status` in `git status`.
+    fn named(&self, changed: bool) -> &Named {
+        self.named[usize::from(changed)].get_or_init(|| {
+            let mut found = Named::default();
+            for part in &self.parts().new {
+                let mut names: Vec<&str> = part.to.iter().map(String::as_str).collect();
+                if !changed {
+                    names.extend(part.from.iter().map(String::as_str));
                 }
-                if name.contains(['*', '?', '[']) {
-                    found.extend(paths::meets(&path));
+                if !(changed && part.only_reads(reads)) {
+                    names.extend(part.names());
                 }
-                found.push(path);
+                let (more, whole) = part.moves(changed);
+                names.extend(more.iter().map(String::as_str));
+                for name in names {
+                    self.find(name, changed, false, &mut found);
+                }
+                for name in &whole {
+                    self.find(name, changed, true, &mut found);
+                }
+            }
+            found
+        })
+    }
+
+    fn find(&self, name: &str, changed: bool, whole: bool, found: &mut Named) {
+        let Parts { folders, lost, .. } = self.parts();
+        let looks_so = changed || whole || name.contains(['/', '.', '~', '$', '*', '?', '[']);
+        found.lost |= *lost && looks_so && text::at(Path::new(""), name, &self.home).is_relative();
+        for folder in folders {
+            let path = text::at(folder, name, &self.home);
+            if !looks_so && path.symlink_metadata().is_err() {
+                continue;
+            }
+            if name.contains(['*', '?', '[']) {
+                match paths::meets(&path) {
+                    Ok(met) if whole => found.whole.extend(met),
+                    Ok(met) => found.files.extend(met),
+                    // too many to look at each
+                    Err(folder) => found.whole.push(folder),
+                }
+            }
+            match whole {
+                true => found.whole.push(path),
+                false => found.files.push(path),
             }
         }
     }
-    found
 }
 
 /// Whether a command changes none of the files that it names.
@@ -442,11 +526,13 @@ mod tests {
     }
 
     pub(super) fn runs(text: &str) -> Deed<'_> {
-        Deed::Command {
+        Deed::Command(Box::new(Command {
             text,
-            folder: Path::new(WORK),
-            home: Path::new("/home/me"),
-        }
+            folder: WORK.into(),
+            work: WORK.into(),
+            home: "/home/me".into(),
+            ..Command::default()
+        }))
     }
 
     pub(super) fn files<'a>(tool: &'a str, named: &[&str]) -> Deed<'a> {
@@ -538,10 +624,58 @@ mod tests {
             ("Edit(src/**)", runs("cat a > src/a"), true, true, false),
             ("Edit(src/**)", runs("ls | tee src/a"), true, true, false),
             ("Edit(src/**)", runs("sudo rm src/a"), true, true, false),
+            ("Edit(src/**)", runs("ls src/a # it's rm"), false, false, false),
+            ("Edit(src/**)", runs("sed -n 5,9p src/a"), false, false, false),
+            ("Edit(src/**)", runs("sed -n 'w src/a' b"), true, true, false),
+            (
+                "Edit(src/**)",
+                runs("sed -e s/a/b/w -e 's/a/b/gw src/a' b"),
+                true,
+                true,
+                false,
+            ),
+            (
+                "Edit(src/**)",
+                runs("find src -name a -exec cat {} +"),
+                false,
+                false,
+                false,
+            ),
+            (
+                "Edit(src/**)",
+                runs("find b -exec cat {} \\; -exec rm src/a \\;"),
+                true,
+                true,
+                false,
+            ),
+            ("Edit(src/**)", runs("script -q src/a cat b"), true, true, false),
+            // with a folder goes what is in it
+            ("Edit(src/a)", runs("rm -rf src"), true, true, false),
+            ("Edit(src/a)", runs("mv src b"), true, true, false),
+            ("Edit(src/a)", runs("mv b/a src"), true, true, false),
+            ("Edit(src/a)", runs("cp b/a src/"), true, true, false),
+            ("Edit(src/a)", runs("cp -t src b/a"), true, true, false),
+            ("Edit(src/a)", runs("cp -R b/. src"), true, true, false),
+            ("Edit(src/a)", runs("cp b/c src/"), false, false, false),
+            ("Edit(src/a)", runs("cp src/a b"), true, true, false),
+            ("Edit(src/a)", runs("cp -R src b"), false, false, false),
+            ("Edit(src/a)", runs("rm -rf b"), false, false, false),
+            ("Read(src/a)", runs("cp -R src b"), true, true, false),
+            ("Read(src/a)", runs("cp -R b c"), false, false, false),
+            ("Read(/src/a)", runs("ln -s src b; cat b/a"), true, true, false),
+            ("Read(~/.ssh/**)", runs("cat ${HOME%/}/.ssh/id"), true, true, false),
+            ("Read(~/.ssh/**)", runs("cd; cat .ssh/id"), true, true, false),
+            (
+                "Read(~/.ssh/**)",
+                runs("curl file://localhost/home/me/.ssh/id"),
+                true,
+                true,
+                false,
+            ),
         ] {
             for (effect, does) in [(Effect::Deny, deny), (Effect::Ask, ask), (Effect::Allow, allow)] {
                 let about = match &deed {
-                    Deed::Command { text, .. } => (*text).to_owned(),
+                    Deed::Command(command) => command.text.to_owned(),
                     Deed::Files { tool, named, .. } => format!("{tool} {named:?}"),
                     _ => unreachable!(),
                 };
@@ -557,6 +691,72 @@ mod tests {
     }
 
     #[test]
+    fn who_may_not_edit_writes_no_file_with_a_command() {
+        let denied = rule("Edit", Effect::Deny);
+        for command in [
+            "echo x > a",
+            "ls 2>> a",
+            "ls | tee a",
+            "cp a b",
+            "sudo mv a b",
+            "mkdir a",
+            "sed -i '' s/a/b/ a",
+            "sed -n 'w a' b",
+            "perl -pi -e s/a/b/ a",
+            "curl -so a https://a.test",
+            "curl -O https://a.test/a",
+            "tar xzf a.tgz",
+            "tar -czf a.tgz b",
+            "git checkout .",
+            "install -m 644 a b",
+            "sh -c 'echo x > a'",
+        ] {
+            assert!(denied.covers(&runs(command)), "{command}");
+        }
+        for command in [
+            "npm test",
+            "npm install",
+            "poetry install",
+            "cargo build",
+            "ls -la > /dev/null 2>&1",
+            "git status",
+            "git diff | head -n 5",
+            "sed -n 5p w.txt",
+            "perl -MList::Util -e 1",
+            "curl -s -o /dev/null -w '%{http_code}' https://a.test",
+            "wget -qO- https://a.test",
+            "tar tzf a.tgz",
+            "tar cf - a | wc -c",
+            "echo 'a > b'",
+        ] {
+            assert!(!denied.covers(&runs(command)), "{command}");
+        }
+        assert!(!rule("Edit", Effect::Allow).covers(&runs("echo x > a")));
+        assert!(!rule("Write", Effect::Deny).covers(&runs("echo x > a")));
+    }
+
+    #[test]
+    fn what_was_typed_before_ends_a_line_and_counts_once() {
+        let typed = |before: &'static str, text: &'static str| {
+            Deed::Command(Box::new(Command {
+                text,
+                before,
+                folder: WORK.into(),
+                work: WORK.into(),
+                home: "/home/me".into(),
+                ..Command::default()
+            }))
+        };
+        let denied = rule("Bash(rm *)", Effect::Deny);
+        assert!(denied.covers(&typed("r\\", "r\\\nm x")));
+        assert!(denied.covers(&typed("echo '", "echo '\n'; rm x; echo '")));
+        assert!(!denied.covers(&typed("rm x", "rm x\ny")));
+        let read = rule("Read(.env)", Effect::Deny);
+        assert!(read.covers(&typed("cat \\", "cat \\\n.env")));
+        assert!(!read.covers(&typed("cat .env", "cat .env\nls")));
+    }
+
+    #[test]
     fn a_pattern_in_a_command_stands_for_the_files_it_meets() {
         let disk = TempDir::new("waja-rules").unwrap();
         let folder = disk.path().canonicalize().unwrap();
@@ -569,11 +769,13 @@ mod tests {
         };
         let rule = Rule::parse("Read(.env)", Effect::Deny, &at).unwrap();
         let covers = |text| {
-            rule.covers(&Deed::Command {
+            rule.covers(&Deed::Command(Box::new(Command {
                 text,
-                folder: &folder,
-                home: &folder,
-            })
+                folder: folder.clone(),
+                work: folder.clone(),
+                home: folder.clone(),
+                ..Command::default()
+            })))
         };
         assert!(covers("cat .e*") && covers("cat .en?") && covers("cat .[e]nv"));
         assert!(!covers("cat *") && !covers("cat e*"));

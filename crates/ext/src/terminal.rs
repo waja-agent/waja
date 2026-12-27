@@ -291,7 +291,42 @@ pub(crate) fn flag(args: &Settings, key: &str) -> bool {
         .is_some_and(|value| text_of(value).to_lowercase() == "true")
 }
 
-fn number(args: &Settings) -> Result<i64> {
+/// What is typed ahead of Enter: `\n` is Enter alone, also when a model writes the two characters.
+fn without_enter(input: &str) -> &str {
+    let typed = input.strip_suffix("\\n").unwrap_or(input);
+    typed.strip_suffix('\n').unwrap_or(typed)
+}
+
+/// The line that a program gets when this is typed: the terminal takes back what a control character erases.
+pub(crate) fn line(input: &str) -> String {
+    let mut line = String::new();
+    for c in without_enter(input).chars() {
+        let from = match c {
+            '\u{7f}' => line
+                .char_indices()
+                .next_back()
+                .filter(|(_, c)| *c != '\n')
+                .map(|(at, _)| at),
+            // the whole line, and the last word of it
+            '\u{15}' => Some(line.rfind('\n').map_or(0, |at| at + 1)),
+            '\u{17}' => {
+                let kept = line.trim_end_matches([' ', '\t']);
+                Some(kept.rfind([' ', '\t', '\n']).map_or(0, |at| at + 1))
+            }
+            c if c.is_control() && !matches!(c, '\n' | '\r' | '\t') => None,
+            c => {
+                line.push(if c == '\r' { '\n' } else { c });
+                None
+            }
+        };
+        if let Some(from) = from {
+            line.truncate(from);
+        }
+    }
+    line
+}
+
+pub(crate) fn number(args: &Settings) -> Result<i64> {
     let Some(value) = args.get("session") else {
         return Ok(0);
     };
@@ -482,10 +517,7 @@ async fn call(
         session.job_id.replace(waja_util::id::random_hex(8));
         session.storage_scan.set(flag(args, STORAGE_SCAN));
     } else if !input.is_empty() {
-        // "\n" is Enter alone, also when a model writes the two characters
-        let typed = input.strip_suffix("\\n").unwrap_or(input);
-        let typed = typed.strip_suffix('\n').unwrap_or(typed);
-        shell.send(&format!("{typed}\n"))?;
+        shell.send(&format!("{}\n", without_enter(input)))?;
     } else if !shell.busy() && !shell.buffered() && !session.result_due() {
         // Even a silent command that ended between calls has a status to deliver.
         return Ok(ToolResult::text(if reset { RESET } else { NOTHING }));

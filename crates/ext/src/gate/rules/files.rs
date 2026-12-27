@@ -380,13 +380,19 @@ fn permissions(file: &Path) -> Result<Option<Value>, String> {
     }
 }
 
-/// The root of the repository that a folder lies in, and that of its main checkout when it is another.
+/// The roots of the repositories that a folder lies in, and those of their main checkouts when they are others. All of
+/// them: a new one below must not hide the rules of the one above.
 fn repositories(folder: &Path) -> Vec<PathBuf> {
-    let Some(root) = folder.ancestors().find(|folder| folder.join(".git").exists()) else {
-        return Vec::new();
-    };
-    let main = main_checkout(&root.join(".git"));
-    std::iter::once(root.to_path_buf()).chain(main).collect()
+    let mut found = Vec::new();
+    for root in folder.ancestors().filter(|folder| folder.join(".git").exists()) {
+        let main = main_checkout(&root.join(".git"));
+        for root in std::iter::once(root.to_path_buf()).chain(main) {
+            if !found.contains(&root) {
+                found.push(root);
+            }
+        }
+    }
+    found
 }
 
 /// Where a file `.git` leads to: the checkout that it is a worktree of. A submodule is none of that.

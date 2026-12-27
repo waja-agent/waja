@@ -6,7 +6,10 @@ use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 use waja_core::{App, config::Settings};
-use waja_ext::tools::{self, Tool, ToolResult};
+use waja_ext::{
+    gate,
+    tools::{self, Tool, ToolResult},
+};
 use waja_util::{
     Error, Result,
     text::shorten,
@@ -74,13 +77,23 @@ fn steps(args: &Settings) -> Vec<u64> {
 /// Tells whoever decides about the call which files it would write. The model has no say in that.
 pub(super) fn name_files(app: &App, args: &mut Settings) {
     args.remove("files");
+    args.remove(gate::PATHS);
     let state = app.state::<State>();
     let team = state.team.borrow();
     let Some(team) = team.as_ref() else { return };
     let waiting = team.copies.waiting.borrow();
-    let files = steps(args).into_iter().filter_map(|step| waiting.get(&step));
-    let files: Vec<String> = files.flat_map(Waiting::names).collect();
+    let landed: Vec<&Waiting> = steps(args).into_iter().filter_map(|step| waiting.get(&step)).collect();
+    let files: Vec<String> = landed.iter().flat_map(|waiting| waiting.names()).collect();
     args.insert("files".into(), json!(files));
+    // and for the rules where each is, as the chat may be in a folder below
+    if let Some(source) = &team.source {
+        let paths = landed
+            .iter()
+            .flat_map(|waiting| &waiting.files)
+            .map(|name| source.root().join(name));
+        let paths: Vec<String> = paths.map(|path| path.to_string_lossy().into_owned()).collect();
+        args.insert(gate::PATHS.into(), json!(paths));
+    }
 }
 
 pub(super) fn title(app: &App, args: &Settings) -> String {

@@ -9,11 +9,11 @@ use waja_core::config::Settings;
 use waja_protocol::PermissionEffect as Effect;
 use waja_util::Result;
 
-use super::super::{foreign, status, string};
+use super::super::{PATHS, State, foreign, status, string};
 use super::files::{Source, found};
 use super::order::Ordered;
 use super::paths::Places;
-use super::{Deed, What};
+use super::{Command, Deed, What};
 use crate::agents::files as agents;
 use crate::terminal;
 use crate::tools;
@@ -71,7 +71,11 @@ pub(in crate::gate) fn verdict(app: &App, tool: &str, args: &Settings, foreign: 
     if !sources.iter().any(Source::is_strict) {
         return Ok(None);
     }
-    with_deeds(app, tool, args, foreign, |deeds| {
+    let before = match foreign || tool != "terminal" {
+        true => String::new(),
+        false => typed(app, args),
+    };
+    with_deeds(app, tool, args, foreign, &before, |deeds| {
         let by = |effect: Effect| {
             let said = |source: &Source| {
                 let mut rules = source.parsed.iter().filter(|rule| rule.effect == effect);
@@ -135,7 +139,7 @@ pub(in crate::gate) fn allows(app: &App, tool: &str, args: &Settings, foreign: b
                 || ordered.is_some_and(|rules| matches!(rules.says(deed), Some((Effect::Allow, _))))
         })
     };
-    with_deeds(app, tool, args, foreign, |deeds| {
+    with_deeds(app, tool, args, foreign, "", |deeds| {
         // one rule may allow the one file and another the next
         let each = |deed: &Deed| match deed {
             Deed::Files { tool, writes, named } => {
@@ -167,22 +171,56 @@ pub(in crate::gate) fn allows_command(app: &App, folder: &Path) -> impl Fn(&str)
             && found.sources.iter().filter(|source| source.grants).any(|source| {
                 let mut rules = source.parsed.iter().filter(|rule| rule.effect == Effect::Allow);
                 let ordered = source.ordered.as_ref();
-                let deed = Deed::Command {
+                let deed = Deed::Command(Box::new(Command {
                     text: command,
-                    folder: Path::new(""),
-                    home: Path::new(""),
-                };
+                    ..Command::default()
+                }));
                 rules.any(|rule| rule.covers(&deed)) || ordered.is_some_and(|rules| rules.allows_command(command))
             })
     }
 }
 
-/// Tells what a call does. Nothing for one that only waits.
+/// What was typed into the program or the shell that a call goes to, since that began. The call is added to it: a
+/// line may end what another one begins, as with a `\` or a quote.
+fn typed(app: &App, args: &Settings) -> String {
+    /// The most of it that is kept.
+    const MOST: usize = 64 * 1024;
+    let Ok(number) = terminal::number(args) else {
+        return String::new();
+    };
+    let state = app.state::<State>();
+    let mut typed = state.typed.borrow_mut();
+    let before = typed.remove(&number).unwrap_or_default();
+    let runs = !terminal::flag(args, "reset") && terminal::running(app).contains(&number);
+    let before = if runs { before } else { String::new() };
+    let (command, input) = (string(args, "command"), string(args, "input"));
+    // what runs is answered, whatever else the call names, and nothing but a command starts anew
+    let new = match command.is_empty() || runs && !input.is_empty() {
+        true => terminal::line(&input),
+        false => command,
+    };
+    let mut all = match (before.is_empty(), new.is_empty()) {
+        (true, _) => new,
+        (_, true) => before.clone(),
+        _ => format!("{before}\n{new}"),
+    };
+    if all.len() > MOST {
+        let from = (all.len() - MOST..).find(|at| all.is_char_boundary(*at));
+        all.drain(..from.unwrap_or_default());
+    }
+    if !all.is_empty() {
+        typed.insert(number, all);
+    }
+    before
+}
+
+/// Tells what a call does, the terminal having got the text `before` already. Nothing for one that only waits.
 fn with_deeds<T>(
     app: &App,
     tool: &str,
     args: &Settings,
     is_foreign: bool,
+    before: &str,
     then: impl FnOnce(&[Deed]) -> T,
 ) -> Result<T> {
     let text = |name: &str| string(args, name);
@@ -190,14 +228,24 @@ fn with_deeds<T>(
     let deed = match tool {
         "terminal" => {
             let folder = if is_foreign { None } else { terminal::folder(app, args) };
-            let folder = folder.unwrap_or(cwd);
+            let folder = folder.unwrap_or_else(|| cwd.clone());
             let home = home(app);
-            let texts = [text("command"), text("input")];
-            let texts = texts.iter().filter(|text| !text.is_empty());
-            let commands = texts.map(|text| Deed::Command {
-                text,
-                folder: &folder,
-                home: &home,
+            let (command, input) = (text("command"), terminal::line(&text("input")));
+            let joined = match before.is_empty() || input.is_empty() {
+                true => String::new(),
+                false => format!("{before}\n{input}"),
+            };
+            let texts = [(&command, ""), (&input, ""), (&joined, before)];
+            let texts = texts.into_iter().filter(|(text, _)| !text.is_empty());
+            let commands = texts.map(|(text, before)| {
+                Deed::Command(Box::new(Command {
+                    text,
+                    before,
+                    folder: folder.clone(),
+                    work: cwd.clone(),
+                    home: home.clone(),
+                    ..Command::default()
+                }))
             });
             return Ok(then(&commands.collect::<Vec<_>>()));
         }
@@ -209,9 +257,25 @@ fn with_deeds<T>(
                 false => tools::named(app, tool, args),
             },
         },
+        // it shows what is in a file
+        "review_diff" => Deed::Files {
+            tool: "read",
+            writes: false,
+            named: args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(|path| cwd.join(path))
+                .into_iter()
+                .collect(),
+        },
         // it writes what a worker made
         "land" => {
-            let files = args.get("files").and_then(Value::as_array).into_iter().flatten();
+            let files = args
+                .get(PATHS)
+                .or(args.get("files"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
             Deed::Files {
                 tool,
                 writes: true,
@@ -243,7 +307,12 @@ fn with_deeds<T>(
         "delegate" | "delegate_many" => {
             let tasks = args.get("tasks").and_then(Value::as_array).into_iter().flatten();
             let named = tasks.map(|task| &task["agent"]).chain(args.get("agent"));
-            Deed::Agents(named.filter_map(Value::as_str).map(|name| called(app, name)).collect())
+            Deed::Agents(
+                named
+                    .filter_map(Value::as_str)
+                    .flat_map(|name| called(app, name))
+                    .collect(),
+            )
         }
         _ => Deed::Other(tool),
     };
@@ -255,11 +324,21 @@ fn home(app: &App) -> PathBuf {
         .map_or_else(|| app.user_home().to_path_buf(), PathBuf::from)
 }
 
-/// An agent by all that a rule may call it: its name and its id.
-fn called(app: &App, name: &str) -> Vec<String> {
-    let all = agents::all(app).into_iter();
-    let ids = all.filter(|(_, agent)| agent.as_ref().is_ok_and(|agent| agent.settings.name == name));
-    std::iter::once(name.to_owned()).chain(ids.map(|(id, _)| id)).collect()
+/// The agents that a name may stand for, each by its name and its id. A team calls the second of one name
+/// `name (id)`.
+fn called(app: &App, name: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    for (id, agent) in agents::all(app) {
+        let Ok(agent) = agent else { continue };
+        let own = agent.settings.name;
+        if own == name || id == name || format!("{own} ({id})") == name {
+            found.push(vec![name.to_owned(), own, id]);
+        }
+    }
+    if found.is_empty() {
+        found.push(vec![name.to_owned()]);
+    }
+    found
 }
 
 /// The files that a search passes over, as a rule keeps them from being read.

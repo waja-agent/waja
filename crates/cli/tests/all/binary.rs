@@ -3626,6 +3626,7 @@ fn a_worker_writes_in_its_own_copy_and_the_leader_lands_it() {
             .find(|ask| ask.tool == "land")
             .expect("a landing is asked for");
         assert_eq!(land.args["files"], json!(["made/result.txt", "notes.txt"]));
+        assert!(!land.args.contains_key("gate.paths"), "for the rules alone");
         let told = last_message(&requests[6]);
         assert!(told.contains("Updated made/result.txt, notes.txt"), "{told}");
         assert_eq!(
@@ -4637,4 +4638,44 @@ fn an_old_team_is_told_with_the_ids_of_those_who_are_there() {
         lose(&machine, "helper", deleted);
         assert_eq!(who(&chat), [one(None, "helper", "first"), researcher.clone()]);
     }
+}
+
+/// Also for a file that the worker deleted, and when the chat is in a folder below the root of the repository. The
+/// worker runs a script of the project, which names no file.
+#[test]
+fn a_rule_holds_for_what_a_leader_lands() {
+    use serde_json::json;
+    let mut past = Vec::new();
+    for (rule, below, script) in [
+        ("Edit(notes.txt)", "", "rm notes.txt"),
+        ("Edit(/notes.txt)", "", "echo changed > notes.txt"),
+        ("Edit(/a.txt)", "sub", "echo changed > a.txt"),
+    ] {
+        let machine = Machine::new();
+        let project = project(&machine, true);
+        let folder = project.join(below);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(project.join(".gitignore"), ".claude\n").unwrap();
+        std::fs::write(folder.join("a.txt"), "one\n").unwrap();
+        std::fs::write(folder.join("job.sh"), format!("{script}\n")).unwrap();
+        in_git(&machine, &project, &["add", "."]);
+        in_git(&machine, &project, &["commit", "-qm", "more"]);
+        std::fs::create_dir(folder.join(".claude")).unwrap();
+        let rules = json!({"permissions": {"deny": [rule]}});
+        std::fs::write(folder.join(".claude/settings.json"), rules.to_string()).unwrap();
+        let mut said = hand_over("run the job", ("terminal", json!({"command": "sh job.sh"})));
+        said.push(waja_ai_replay::chat_tool_calls(&[("l", "land", r#"{"steps":[2]}"#)]).body);
+        said.push(waja_ai_replay::chat_text("all done").body);
+        let (url, requests) = scripted(said);
+        let policy = json!({"defaultMode": "bypassPermissions", "permissions": {"allowAllCommands": true}});
+        let mut front = team_with_policy(&machine, &url, COPIES, &folder, &format!("permissions={policy}"));
+        assert_eq!(ends(&mut front), None);
+        assert_eq!(front.close().0, Some(0));
+        let requests: Vec<_> = requests.try_iter().collect();
+        let told = last_message(requests.last().unwrap());
+        if !told.starts_with("Refused by the rule") {
+            past.push(format!("{rule} in {below:?}, {script}: {told}"));
+        }
+    }
+    assert!(past.is_empty(), "{past:#?}");
 }

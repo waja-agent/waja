@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use reqwest::Url;
 use waja_protocol::{ActionRule, PermissionEffect as Effect};
 
-use super::super::shell;
-use super::text::{like, pieces};
-use super::{Anchors, Deed, clean, host, in_command, paths};
+use super::super::{own, shell};
+use super::text::{at, like, runs};
+use super::{Anchors, Deed, clean, host, paths};
 
 /// The rules of one file, in their order.
 #[derive(Clone, Debug)]
@@ -49,14 +49,18 @@ impl Ordered {
             })]
         };
         let found: Vec<Option<&ActionRule>> = match deed {
-            Deed::Command { text, folder, home } => {
-                let shell = pieces(text).into_iter().filter(|_| !self.without_shell);
-                let mut found: Vec<_> = shell.map(|piece| self.of_command(&piece)).collect();
+            Deed::Command(command) => {
+                let shell = command.parts().pieces.iter().filter(|_| !self.without_shell);
+                let mut found: Vec<_> = shell.map(|piece| self.of_command(piece)).collect();
                 // a rule for everything has had its say on the command
                 for (action, changed) in [("read", false), ("edit", true)] {
                     if self.rules.iter().any(|rule| about_files_alone(rule, action)) {
-                        let files = in_command(text, folder, home, changed);
-                        found.extend(files.iter().map(|file| self.of_file(file, action, true)));
+                        let named = command.named(changed);
+                        found.extend(named.files.iter().map(|file| self.of_file(file, action, true)));
+                        found.extend(named.whole.iter().map(|folder| self.of_folder(folder, action)));
+                        if named.lost {
+                            found.push(self.strictest(action, true));
+                        }
                     }
                 }
                 found.retain(|rule| rule.is_some_and(|rule| rule.effect != Effect::Allow));
@@ -113,15 +117,61 @@ impl Ordered {
     }
 
     fn of_command(&self, command: &str) -> Option<&ActionRule> {
-        let about = |rule: &&ActionRule| like(&rule.action, "shell", true) && shell::matches(&rule.resource, command);
+        let about = |rule: &&ActionRule| {
+            let is = match rule.effect {
+                Effect::Allow => shell::matches(&rule.resource, command),
+                _ => runs(&rule.resource, command, shell::matches),
+            };
+            is && like(&rule.action, "shell", true)
+        };
         self.rules.iter().rev().find(about)
+    }
+
+    /// The strictest rule for files, with `alone` without those that are for commands too.
+    fn strictest(&self, action: &str, alone: bool) -> Option<&ActionRule> {
+        self.first(|rule| about_files_alone(rule, action) || !alone && like(&rule.action, action, true))
+    }
+
+    /// The last rule that denies and is so, or else the last that asks.
+    fn first(&self, is: impl Fn(&ActionRule) -> bool) -> Option<&ActionRule> {
+        let of = |effect: Effect| self.rules.iter().rev().find(|rule| rule.effect == effect && is(rule));
+        of(Effect::Deny).or_else(|| of(Effect::Ask))
+    }
+
+    /// What it says to all that is in a folder: by the folder itself, and by a rule for something below it.
+    fn of_folder(&self, folder: &Path, action: &str) -> Option<&ActionRule> {
+        let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        let folders = [Some(paths::straight(folder)), shell::resolve(folder)];
+        let folders: Vec<PathBuf> = folders.iter().flatten().map(|folder| lower(folder)).collect();
+        let below = |rule: &ActionRule| {
+            let resource = rule.resource.split(['*', '?']).next().unwrap_or_default();
+            let each = self.at.work.iter().map(|work| at(work, resource, &self.at.home));
+            let mut each = each.flat_map(|path| [shell::resolve(&path), Some(path)]).flatten();
+            !resource.is_empty() && each.any(|path| folders.iter().any(|folder| lower(&path).starts_with(folder)))
+        };
+        let itself = self.of_file(folder, action, true);
+        let denied = itself.filter(|rule| rule.effect == Effect::Deny);
+        denied
+            .or_else(|| self.first(|rule| about_files_alone(rule, action) && below(rule)))
+            .or(itself)
     }
 
     /// What it says to a file, by its name and by where it leads: the stricter of both, and nothing where only one
     /// of them is allowed. `alone` leaves out the rules for commands too.
     pub fn of_file(&self, file: &Path, action: &str, alone: bool) -> Option<&ActionRule> {
+        if own::by_number(file) {
+            return self.strictest(action, alone); // its name tells nothing
+        }
+        let letters = self.rules.iter().flat_map(|rule| rule.resource.split('/'));
+        let letters: Vec<&str> = letters.filter(|name| !name.is_ascii()).collect();
         let last = |path: &Path| {
             let mut texts = self.names(path);
+            for other in [paths::without_data(path), paths::respelled(path, &letters)]
+                .into_iter()
+                .flatten()
+            {
+                texts.extend(self.names(&other));
+            }
             for twin in paths::twins(&self.at.twins, path) {
                 texts.extend(self.names(&twin));
             }

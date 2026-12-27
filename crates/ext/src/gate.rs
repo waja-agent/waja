@@ -25,7 +25,7 @@ pub use rules::{Kind, Source, find, inherit, limits, sources};
 mod shell;
 mod status;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use waja_protocol::{Level, PermissionEffect as Effect, PermissionMode, Permissions};
@@ -118,6 +118,10 @@ const APP: &str = "gate.app";
 
 /// Where a question tells of the rule that has it asked, among its arguments.
 const RULE: &str = "rule";
+
+/// Where a landing tells the rules, and nobody else, the whole paths of the files it writes. Whoever adds the tool
+/// sets it, never the model.
+pub const PATHS: &str = "gate.paths";
 
 /// A command that only reads, on macOS and on Linux.
 struct Read {
@@ -280,6 +284,8 @@ struct State {
     /// The paths outside the project that a file tool was let through to in this task. Each call is
     /// still looked at on its own.
     outside: RefCell<BTreeSet<PathBuf>>,
+    /// What was typed into each terminal session since what runs there began, for the rules alone.
+    typed: RefCell<BTreeMap<i64, String>>,
 }
 
 /// Whether a file tool may work on what lies outside the project: everything is open, or this path was
@@ -615,6 +621,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
     }
     args.insert(RULE.into(), verdict.told());
     let is_command = tool == "terminal";
+    args.remove(PATHS);
     let question = Question {
         step: tools::step().map(|step| step.id),
         tool,
@@ -938,6 +945,7 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
         cwd: cwd.clone(),
         reason,
     };
+    question.args.remove(PATHS);
     if let Some(rule) = ruled {
         question.args.insert(RULE.into(), rule.told());
     }

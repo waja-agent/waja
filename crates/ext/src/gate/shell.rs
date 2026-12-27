@@ -1,6 +1,12 @@
 //! Inspect each shell operation before the read fast path or a model decision.
 //! This is a conservative check of visible commands, not process isolation.
-use super::{Permissions, Reason, Word, commands, known_read, modes::local_edit, own, rules::text::like, secret};
+use super::{
+    Permissions, Reason, Word, commands, known_read,
+    modes::local_edit,
+    own,
+    rules::text::{self, like},
+    secret,
+};
 use std::path::{Component, Path, PathBuf};
 use waja_protocol::{ActionRule, PermissionEffect as Effect};
 
@@ -187,7 +193,10 @@ fn critical(name: &str, args: &[Word]) -> bool {
         ]),
         "waja" => !own::reads(args.iter().map(|word| word.text.as_str())),
         "find" => has(&["-delete"]),
-        "rsync" => args.iter().any(|w| w.text.starts_with("--delete")),
+        "rsync" => {
+            let gone = |word: &Word| word.text.starts_with("--del") || word.text.starts_with("--remove");
+            args.iter().any(gone)
+        }
         _ => false,
     }
 }
@@ -214,6 +223,87 @@ fn dynamic(name: &str, args: &[Word]) -> bool {
             "git" => has(&["-c", "--config-env"]),
             _ => false,
         }
+}
+
+/// Whether a command may run another one, or a script among its words, that nobody has looked at. A rule that allows
+/// its text does not answer for that.
+fn hides(name: &str, args: &[&str]) -> bool {
+    let (inner, unknown) = text::inner(name, args);
+    let hidden = |words: &[&str]| {
+        let name = words[0].rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+        let bare = |word: &&str| Word {
+            text: (*word).to_owned(),
+            quoted: 0,
+            single_quoted: false,
+        };
+        let args: Vec<Word> = words[1..].iter().map(bare).collect();
+        critical(&name, &args) || dynamic(&name, &args) || hides(&name, &words[1..])
+    };
+    if unknown || inner.into_iter().any(hidden) {
+        return true;
+    }
+    // an option of letters, also `-pe`, and a long one, also when it is cut short or has its value behind `=`
+    let letters = |ends: &str, any: &str| {
+        args.iter().any(|word| {
+            let letters = word.strip_prefix('-').filter(|rest| !rest.starts_with('-'));
+            let letters = letters.and_then(|letters| letters.split(|c| ends.contains(c)).next());
+            letters.is_some_and(|letters| letters.contains(|c| any.contains(c)))
+        })
+    };
+    let long = |options: &[&str]| {
+        args.iter().any(|word| {
+            let name = word.split('=').next().unwrap_or_default();
+            name.len() > 3 && options.iter().any(|option| option.starts_with(name))
+        })
+    };
+    let follows = |first: &str, next: &str| args.windows(2).any(|words| words == [first, next]);
+    let version = |c: char| c.is_ascii_digit() || c == '.';
+    match name.trim_end_matches(version) {
+        "python" | "pypy" => letters("mWX", "c"),
+        "perl" | "ruby" | "lua" | "luajit" => letters("I", "eErM"),
+        "node" | "bun" | "deno" | "tsx" => {
+            letters("C", "epr")
+                || long(&["--eval", "--print", "--require", "--import", "--loader"])
+                || args.contains(&"eval")
+        }
+        "php" => letters("dc", "rBRE") || long(&["--run", "--process-begin", "--process-code", "--process-end"]),
+        "awk" | "gawk" | "mawk" | "nawk" => args
+            .iter()
+            .any(|word| word.contains(['|', '>']) || word.contains("system")),
+        "git" => {
+            letters("", "Ox")
+                || follows("bisect", "run")
+                || args.contains(&"foreach")
+                || long(&[
+                    "--exec",
+                    "--exec-path",
+                    "--ext-diff",
+                    "--extcmd",
+                    "--open-files-in-pager",
+                    "--receive-pack",
+                    "--template",
+                    "--textconv",
+                    "--upload-pack",
+                ])
+                || args.contains(&"clone") && letters("", "u")
+        }
+        "rsync" => letters("fBT", "e") || long(&["--rsh", "--rsync-path"]),
+        "scp" | "sftp" => letters("cFiJlP", "oSD"),
+        "tar" | "bsdtar" | "gtar" => {
+            letters("fC", "IF")
+                || long(&[
+                    "--checkpoint-action",
+                    "--info-script",
+                    "--new-volume-script",
+                    "--to-command",
+                    "--use-compress-program",
+                ])
+        }
+        "rg" => long(&["--pre", "--hostname-bin"]) || args.contains(&"--pre"),
+        "fd" | "fdfind" => letters("", "xX") || long(&["--exec", "--exec-batch"]),
+        "ed" | "emacs" | "ex" | "nvim" | "vi" | "view" | "vim" => true,
+        _ => false,
+    }
 }
 
 /// What the text of a command says to the policy. `steers` tells that it, or what is typed beside it, works
@@ -319,7 +409,8 @@ fn operations(
             .iter()
             .any(|w| w.text.contains(char::is_whitespace) || w.text.is_empty() || w.bare().contains(['*', '?', '[']));
         granted &= effect == Some(Effect::Allow) && plain;
-        let covered = plain && grants(&resource);
+        let words: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+        let covered = plain && !hides(&name, &words) && grants(&resource);
         each &= covered;
         any |= covered;
         filed &= covered || known_read(&part.words);
@@ -426,6 +517,62 @@ mod tests {
             let parts = commands(command).unwrap();
             let (name, args) = parts[0].words.split_first().unwrap();
             assert!(!critical(&name.text, args), "{command}");
+        }
+    }
+
+    #[test]
+    fn an_allowed_command_runs_no_other() {
+        let hides = |command: &str| {
+            let words: Vec<&str> = command.split(' ').collect();
+            hides(words[0], &words[1..])
+        };
+        for command in [
+            "caffeinate ls",
+            "xcrun rm a",
+            "npx rm a",
+            "uv run rm a",
+            "uv run python -c a",
+            "python3.12 -Ic a",
+            "perl -ne a",
+            "ruby -e a",
+            "node -pe a",
+            "node --eval=a",
+            "bun --prin a",
+            "php -r a",
+            "awk BEGIN{system(a)}",
+            "git --exec-path=a b",
+            "git grep -Oa b",
+            "git grep --open-files=a b",
+            "git bisect run a",
+            "git submodule foreach a",
+            "git clone --upload-p=a b",
+            "git rebase -x a",
+            "rsync -ave a b c",
+            "tar --use-compress=a -xf b",
+            "rg --pre a b",
+            "fd -x rm",
+            "vim -c a",
+        ] {
+            assert!(hides(command), "{command}");
+        }
+        for command in [
+            "npm run build",
+            "npx prettier --write src",
+            "uv run pytest -x tests",
+            "poetry run pytest",
+            "python3 -m pytest -q",
+            "python3 -W error manage.py test",
+            "node server.js --port 80",
+            "git status --short",
+            "git log --oneline --exclude=a",
+            "git commit -m x",
+            "git diff --stat --cached",
+            "rsync -av a b",
+            "tar -xzf a.tgz",
+            "awk {print$1} a",
+            "cargo test --all",
+        ] {
+            assert!(!hides(command), "{command}");
         }
     }
 

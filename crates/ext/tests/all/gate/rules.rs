@@ -739,6 +739,16 @@ fn an_exact_rule_of_the_app_holds_below_the_project_too() {
 
 #[test]
 fn files_are_allowed_by_name_and_by_where_they_lead() {
+    let rule = |action: &str, resource: &str| json!({"action": action, "resource": resource, "effect": "allow"});
+    for allowed in [
+        json!({"allow": ["Read(~/notes/**)", "Edit(src/**)", "Edit(/b.txt)"]}),
+        json!({"rules": [rule("read", "~/notes/*"), rule("edit", "src/*"), rule("edit", "b.txt")]}),
+    ] {
+        allowed_by_name_and_by_where_they_lead(allowed);
+    }
+}
+
+fn allowed_by_name_and_by_where_they_lead(allowed: Value) {
     let t = with_box();
     let home = t.app.user_home().to_path_buf();
     for name in ["notes/a.txt", ".ssh/config", "other.txt"] {
@@ -747,10 +757,7 @@ fn files_are_allowed_by_name_and_by_where_they_lead() {
     symlink(home.join(".ssh"), home.join("notes/keys")).unwrap();
     symlink(home.join("other.txt"), home.join("notes/away.txt")).unwrap();
     host(&t, &hosts()[0].1);
-    own(
-        &t,
-        json!({"allow": ["Read(~/notes/**)", "Edit(src/**)", "Edit(/b.txt)"]}),
-    );
+    own(&t, allowed);
     next_message(&t);
     let becomes = |tool: &str, args: Value| {
         let (refused, asked) = becomes(&t, tool, args);
@@ -866,6 +873,63 @@ fn a_project_allows_nothing_that_the_user_denies() {
             next_message(&t);
             assert!(touch().0.unwrap().contains("in ~/.waja/config.json"));
         }
+    }
+}
+
+#[test]
+fn a_project_that_is_not_trusted_allows_no_tool() {
+    let rule = json!({"action": "edit", "resource": "*", "effect": "allow"});
+    for allowed in [json!({"allow": ["Edit"]}), json!({"rules": [rule]})] {
+        let t = with_box();
+        host(&t, &hosts()[0].1);
+        with(&t.app.cwd().join(".waja/config.json"), allowed);
+        for (trusted, asked) in [(false, 1), (true, 0)] {
+            paths::set_trust(&t.app, &t.app.cwd(), trusted).unwrap();
+            next_message(&t);
+            let write = becomes(&t, "write", json!({"path": "c.txt", "content": "x"}));
+            assert_eq!(write.1.len(), asked, "{trusted}");
+        }
+    }
+}
+
+#[test]
+fn a_command_is_allowed_for_the_project_and_not_for_a_folder_beside_it() {
+    let t = with_box();
+    let beside = dir(&t).join("beside");
+    fs::create_dir(&beside).unwrap();
+    let policy = Permissions {
+        mode: PermissionMode::Manual,
+        directories: vec![beside.display().to_string()],
+        ..Default::default()
+    };
+    host(&t, &Some(policy));
+    own(&t, json!({"allow": ["Bash(npm run *)", "Bash(cd *)"]}));
+    next_message(&t);
+    let asks = |command: &str| becomes(&t, "terminal", json!({"command": command})).1.len();
+    assert_eq!(asks("npm run a"), 0);
+    assert_eq!(asks(&format!("cd {}", beside.display())), 0);
+    assert_eq!(asks("npm run a"), 1);
+}
+
+#[test]
+fn plan_and_a_session_that_always_asks_let_no_rule_answer() {
+    let allow = json!({"allow": ["Edit", "Bash", "WebFetch"]});
+    for policy in [
+        json!({"defaultMode": "plan"}),
+        json!({"defaultMode": "default", "permissions": {"alwaysAsk": true}}),
+    ] {
+        let t = with_box();
+        host(&t, &Some(Permissions::read(&policy)));
+        own(&t, allow.clone());
+        next_message(&t);
+        for (tool, args) in [
+            ("write", json!({"path": "c.txt", "content": "x"})),
+            ("terminal", json!({"command": "touch made"})),
+            ("fetch", json!({"url": "https://a.test/x"})),
+        ] {
+            assert!(becomes(&t, tool, args).0.is_some(), "{policy}: {tool}");
+        }
+        assert!(!made(&t, "made") && !made(&t, "c.txt"));
     }
 }
 
@@ -1155,3 +1219,5 @@ fn a_script_in_the_background_ends_with_a_new_rule() {
         chat::end(&t.app).unwrap();
     }
 }
+
+mod around;

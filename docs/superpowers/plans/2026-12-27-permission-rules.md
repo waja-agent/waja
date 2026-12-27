@@ -245,6 +245,7 @@ Rules:
 
 - [x] Tests: Review Focus 5; a worker of a worker; a worker of a session in the terminal; the `deny` of the host's `permissions` in a worker; `limits=` twice, broken and with an unknown field; a shell in the background does not go on after a `deny` was added, and does after another chat's message; the README's promise that a worker is never freer than its caller, as a table.
 - [x] Run them, see them fail, implement, gate, commit "Hand permission rules on to workers". Then the review of Tasks 5–7; fix what is real.
+- [x] The review found twelve ways around the rules. All are closed in "Close the ways around the rules that a review found", each with a test in `crates/ext/tests/all/gate/rules/around.rs` or, for `land`, in `crates/cli/tests/all/binary.rs`. What the rules now cover beyond this plan stands in 5.1 and 5.3 of the spec.
 
 ### Task 8: Tell what holds
 

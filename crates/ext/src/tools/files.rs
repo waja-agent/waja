@@ -731,9 +731,10 @@ pub(super) async fn review(app: &App, args: Settings) -> Result<ToolResult> {
     )
     .await?;
     if path.is_none() {
+        let kept = gate::Hidden::of(app, &root);
         return Ok(ToolResult::text(
             diff.lines()
-                .filter(|p| inside(app, Path::new(p)).is_ok())
+                .filter(|p| inside(app, Path::new(p)).is_ok_and(|path| !kept.has(&path)))
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));

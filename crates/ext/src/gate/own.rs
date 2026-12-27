@@ -369,7 +369,7 @@ impl<'a> Own<'a> {
 }
 
 /// Whether macOS finds the file by a number: its path does not tell what it is.
-fn by_number(path: &Path) -> bool {
+pub(super) fn by_number(path: &Path) -> bool {
     path.components()
         .nth(1)
         .is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(".vol"))
