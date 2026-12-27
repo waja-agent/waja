@@ -298,7 +298,8 @@
         "apps": { "type": "object", "description": "By app, the tools that are held stricter than the app sets them: ask or off." },
         "memory": { "type": "boolean" },
         "steps": { "description": "Steps of a turn; null is what the config says.", "oneOf": [
-          { "type": "integer" }, { "const": null } ] } } },
+          { "type": "integer" }, { "const": null } ] },
+        "runs": { "enum": ["claude"], "description": "The work that a team gives this agent is done by the Claude Code of the user. Missing: by Waja, as is all else it does." } } },
     "agent_item": {
       "type": "object", "required": ["id", "settings", "builtin", "edited", "hidden", "waiting"],
       "properties": {

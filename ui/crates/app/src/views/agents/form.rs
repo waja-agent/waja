@@ -19,7 +19,7 @@ use crate::{
     },
 };
 use rune::{LiveRegion, TextEdit, Tx};
-use waja_protocol::{AgentDetail, AgentSave, AgentSettings, Files, Look, ModelChoice, PermissionMode};
+use waja_protocol::{AgentDetail, AgentSave, AgentSettings, Files, Look, ModelChoice, PermissionMode, Runs};
 
 /// A part of the form that can have the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +172,7 @@ fn nothing() -> AgentSettings {
         apps: Default::default(),
         memory: true,
         steps: None,
+        runs: Runs::default(),
     }
 }
 
@@ -327,6 +328,7 @@ impl Form {
         newest(&mut mine.skills, &before.skills, &now.skills);
         newest(&mut mine.apps, &before.apps, &now.apps);
         newest(&mut mine.memory, &before.memory, &now.memory);
+        newest(&mut mine.runs, &before.runs, &now.runs);
         mine.steps = now.steps; // not on the screen, so the user did not change it
         for (edit, before, now) in [
             (&mut self.name, shown.name, words.name),

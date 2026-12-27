@@ -25,6 +25,15 @@ impl Files {
     }
 }
 
+/// Whose program does the work when a team gives it to an agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Runs {
+    #[default]
+    Waja,
+    /// The Claude Code of the user, with their own plan.
+    Claude,
+}
+
 /// How an agent is drawn. Waja keeps both words and does not interpret them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Look {
@@ -55,6 +64,7 @@ pub struct AgentSettings {
     pub memory: bool,
     /// `None` is what the config says.
     pub steps: Option<u64>,
+    pub runs: Runs,
 }
 
 /// The field of the settings that cannot be used, and why.
@@ -77,8 +87,8 @@ fn wrong(field: &str, why: impl Into<String>) -> Wrong {
     }
 }
 
-const FIELDS: [&str; 11] = [
-    "v", "name", "job", "look", "model", "approve", "files", "skills", "apps", "memory", "steps",
+const FIELDS: [&str; 12] = [
+    "v", "name", "job", "look", "model", "approve", "files", "skills", "apps", "memory", "steps", "runs",
 ];
 
 /// A character that breaks a line or cannot be seen.
@@ -212,6 +222,11 @@ impl AgentSettings {
                     .ok_or_else(|| wrong("steps", "must be a number from 1"))?,
             ),
         };
+        let runs = match o.get("runs").map(Value::as_str) {
+            None => Runs::Waja,
+            Some(Some("claude")) => Runs::Claude,
+            Some(_) => return Err(wrong("runs", "must be claude, or left out")),
+        };
 
         Ok(Self {
             name: name.into(),
@@ -224,12 +239,14 @@ impl AgentSettings {
             apps,
             memory,
             steps,
+            runs,
         })
     }
 
-    /// Every field, as the file and the form have them.
+    /// Every field, as the file and the form have them. `runs` is there only when it is not Waja, so that
+    /// a version that does not know it still reads all other agents.
     pub fn value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "v": 1,
             "name": self.name,
             "job": self.job,
@@ -241,7 +258,11 @@ impl AgentSettings {
             "apps": self.apps,
             "memory": self.memory,
             "steps": self.steps,
-        })
+        });
+        if self.runs == Runs::Claude {
+            value["runs"] = json!("claude");
+        }
+        value
     }
 }
 

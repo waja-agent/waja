@@ -8,6 +8,7 @@ mod schema;
 mod anthropic;
 mod app;
 mod chatgpt;
+mod claude;
 mod front;
 mod gemini;
 mod keeper;

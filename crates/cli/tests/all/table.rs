@@ -41,7 +41,8 @@ fn the_registration_order_is_pinned() {
             "waja/pipe",
             "waja/front",
             "waja/app",
-            "waja/keeper"
+            "waja/keeper",
+            "waja/claude"
         ]
     );
 }

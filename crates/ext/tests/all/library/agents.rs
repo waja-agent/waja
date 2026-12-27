@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use waja_ext::agents::files as agents;
 use waja_ext::library::{self, Move};
-use waja_protocol::{Add, AgentSave, AgentSettings, Change, Files, How, Kind, Source};
+use waja_protocol::{Add, AgentSave, AgentSettings, Change, Files, How, Kind, Runs, Source};
 
 use super::*;
 
@@ -240,6 +240,23 @@ fn an_update_never_changes_what_an_agent_may_do() {
         assert!(kept(&t).is_empty());
         assert!(!library::edited(&t.app, &format!("agent/{id}")).unwrap());
     }
+}
+
+/// Whose plan an agent works with is for the user to say, not for who wrote it.
+#[test]
+fn a_package_does_not_choose_the_program_that_does_the_work() {
+    let t = home();
+    let claude = settings(json!({"runs": "claude"}));
+    let id = add(&t, &pack(&t, "bills", &claude, &[]), Add::default());
+    assert_eq!(agent(&t, &id).runs, Runs::Waja);
+    changes(&t, &id, |save| save.settings.runs = Runs::Claude);
+    let newer = settings(json!({"job": "Read bills and add them up"}));
+    let update = Add {
+        keep: Some(false),
+        ..Default::default()
+    };
+    assert_eq!(add(&t, &pack(&t, "bills", &newer, &[]), update), id);
+    assert_eq!(agent(&t, &id).runs, Runs::Claude);
 }
 
 /// One whose settings the user broke by hand gets no right back by an update.

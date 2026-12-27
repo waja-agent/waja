@@ -21,6 +21,20 @@ fn settings_are_written_whole_and_read_back() {
 }
 
 #[test]
+fn only_an_agent_that_works_with_another_program_says_so() {
+    let with = |runs: Value| AgentSettings::checked(&json!({"v":1,"name":"ก","runs":runs}));
+    let claude = with(json!("claude")).unwrap();
+    assert_eq!(claude.runs, Runs::Claude);
+    assert_eq!(claude.value()["runs"], "claude");
+    assert_eq!(AgentSettings::checked(&claude.value()).unwrap(), claude);
+    let waja = AgentSettings::checked(&json!({"v":1,"name":"ก"})).unwrap();
+    assert_eq!((waja.runs, waja.value().get("runs")), (Runs::Waja, None));
+    for odd in [json!("waja"), json!(""), json!("codex"), json!(true), json!(null)] {
+        assert_eq!(with(odd.clone()).unwrap_err().field, "runs", "{odd}");
+    }
+}
+
+#[test]
 fn a_wrong_field_is_named() {
     for (field, value) in [
         ("name", json!("")),

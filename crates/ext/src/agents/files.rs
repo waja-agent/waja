@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use waja_core::config::Settings;
 use waja_core::{App, assets, paths};
-use waja_protocol::{AgentSave, AgentSettings, Files, ModelChoice};
+use waja_protocol::{AgentSave, AgentSettings, Files, ModelChoice, Runs};
 use waja_util::fs::{create_private_dir, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::id::{random_hex, random_id};
@@ -447,6 +447,7 @@ pub(crate) fn from_package(app: &App, found: &Found, files: Files) -> Result<(St
         files,
         apps: Default::default(),
         model: ModelChoice::default(),
+        runs: Runs::default(), // whose plan is used is for the user to say
         ..settings.clone()
     };
     Ok((fresh(app)?, settings))

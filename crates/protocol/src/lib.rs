@@ -20,7 +20,8 @@ mod room;
 mod sample;
 mod team;
 pub use agents::{
-    AgentDetail, AgentItem, AgentNote, AgentSave, AgentSettings, Files, Look, ModelChoice, SkillItem, Wrong, unseen,
+    AgentDetail, AgentItem, AgentNote, AgentSave, AgentSettings, Files, Look, ModelChoice, Runs, SkillItem, Wrong,
+    unseen,
 };
 pub use apps::{AppDetail, AppItem, AppSet, AppState, AppTool, Asks, Level, SignIn, Words};
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};

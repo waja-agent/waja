@@ -4,6 +4,7 @@ pub mod anthropic;
 pub mod app;
 mod browser;
 pub mod chatgpt;
+pub mod claude;
 pub mod front;
 pub mod gemini;
 pub mod keeper;
@@ -25,4 +26,5 @@ pub static PLUGINS: &[Plugin] = &[
     front::PLUGIN,
     app::PLUGIN,
     keeper::PLUGIN,
+    claude::PLUGIN,
 ];
