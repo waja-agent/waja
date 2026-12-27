@@ -129,7 +129,7 @@ impl Shared {
             return Err(why);
         }
         let inside = self.inside(&mut now)?;
-        inside.say(&opens(number, open));
+        inside.say(&opens(number, *open));
         for line in said {
             inside.say(&ToKeeper::Chat { number, line });
         }

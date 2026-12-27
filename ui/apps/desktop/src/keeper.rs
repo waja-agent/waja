@@ -106,7 +106,7 @@ enum Stands {
 enum Way {
     /// It waits until that is known.
     Waits {
-        open: Open,
+        open: Box<Open>,
         sink: Sink,
         said: Vec<ToWaja>,
         closes: bool,
@@ -217,7 +217,7 @@ impl Port for Keeper {
         now.chats.insert(
             number,
             Way::Waits {
-                open,
+                open: Box::new(open),
                 sink,
                 said,
                 closes,
@@ -709,7 +709,7 @@ impl Shared {
         }
         let shared = Arc::downgrade(self);
         let link = self.processes.open(
-            open,
+            *open,
             Arc::new(move |what| {
                 let gone = matches!(what, Incoming::Gone { .. });
                 sink(what);
@@ -821,7 +821,7 @@ impl Now {
                     said,
                     closes,
                 } => {
-                    self.say(&opens(number, open));
+                    self.say(&opens(number, *open));
                     for line in said {
                         self.say(&ToKeeper::Chat { number, line });
                     }
