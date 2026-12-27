@@ -118,6 +118,7 @@ fn read<'a>(text: &'a str, hands: &[Hand], mut missing: Missing<'_>) -> Result<O
                         name: word.into(),
                         job: String::new(),
                         model: Default::default(),
+                        runs: Default::default(),
                     },
                 },
             };
@@ -193,7 +194,7 @@ fn read<'a>(text: &'a str, hands: &[Hand], mut missing: Missing<'_>) -> Result<O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use waja_protocol::ModelChoice;
+    use waja_protocol::{ModelChoice, Runs};
 
     fn hand(id: &str, name: &str) -> Hand {
         Hand {
@@ -201,6 +202,7 @@ mod tests {
             name: name.into(),
             job: String::new(),
             model: ModelChoice::default(),
+            runs: Runs::default(),
         }
     }
 

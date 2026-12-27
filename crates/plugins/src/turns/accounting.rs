@@ -86,6 +86,11 @@ pub(crate) fn relay(app: &App, usage: &Settings, member: Member) {
     }
 }
 
+/// Tells what another program has used for a message.
+pub(crate) fn of_program(app: &App, sample: Sample) {
+    record(app, Map::new(), sample);
+}
+
 fn record(app: &App, mut usage: Settings, sample: Sample) {
     usage.insert("waja".into(), sample.value());
     if let Some(turn) = app.state::<State>().told.borrow_mut().as_mut() {

@@ -4,9 +4,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use waja_ai_replay::{chat_text, chat_tool_calls};
 use waja_core::testing::run;
 use waja_plugins::claude::door::{ARGUMENT, Door};
+use waja_protocol::{Ask, FromWaja, Sample};
 use waja_util::child::Tended;
+
+use crate::binary::{Front, session_id};
+use crate::machine::{Machine, alive, configure, finish, os, scripted};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -105,6 +110,24 @@ fn a_yes_gives_back_just_what_was_asked_for() {
     });
 }
 
+/// JavaScript can write half a character. Without an answer Claude Code would wait for a day.
+#[test]
+fn what_nobody_can_read_is_a_no() {
+    run(async {
+        let mut door = Door::open().unwrap();
+        let mut server = Server::new(door.folder());
+        let half = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"Bash","input":{"command":"echo \ud83d"},"tool_use_id":"t"}}}"#;
+        server.0.write(half).await.unwrap();
+        let (id, verdict) = server.verdict().await;
+        assert_eq!((id, &verdict["behavior"]), (json!(7), &json!("deny")));
+        let asked = tokio::time::timeout(Duration::from_millis(100), door.next()).await;
+        assert!(
+            asked.is_err(),
+            "nobody is asked for another call than the one that would run"
+        );
+    });
+}
+
 #[test]
 fn two_questions_wait_side_by_side() {
     run(async {
@@ -167,4 +190,459 @@ fn the_socket_is_for_the_user_alone() {
         let mode = std::os::unix::fs::PermissionsExt::mode(&door.folder().metadata().unwrap().permissions());
         assert_eq!(mode & 0o777, 0o700);
     });
+}
+
+// ---- a team with a member that works with it ----
+
+/// What a program must do to pass for Claude Code: it reads messages, writes events and asks the server that it
+/// was given. Behind it stands what it does in the test.
+const PRETENDS: &str = r#"#!/bin/sh
+for word in "$@"; do
+  case "$before" in --mcp-config) given=$word;; --tools) tools=$word;; esac
+  before=$word
+done
+echo started >> "$HOME/started"
+echo $$ > "$HOME/pid"
+printf '%s\n' "$@" > "$HOME/arguments"
+env > "$HOME/environment"
+pwd > "$HOME/folder"
+program=$(printf %s "$given" | sed 's/.*"command":"\([^"]*\)".*/\1/')
+door=$(printf %s "$given" | sed 's/.*"--claude-gate","\([^"]*\)".*/\1/')
+way=$(mktemp -d "$HOME/way.XXXXXX")
+mkfifo "$way/in" "$way/out"
+HOME=$HOME "$program" --claude-gate "$door" < "$way/in" > "$way/out" &
+exec 3> "$way/in" 4< "$way/out"
+event() { printf '%s\n' "$1"; }
+hears() { read -r said || exit 0; printf '%s\n' "$said" >> "$HOME/said"; }
+begins() {
+  names=$(printf %s "$tools" | sed 's/,/","/g')
+  event '{"type":"system","subtype":"init","tools":["'"$names"'"],"mcp_servers":[{"name":"waja","status":"connected"}],"permissionMode":"default","model":"claude-test","claude_code_version":"9.9.9"}'
+}
+says() { event '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'; }
+# asks for a tool: its id, its name and its input
+may() {
+  event '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'"$1"'","name":"'"$2"'","input":'"$3"'}]}}'
+  printf '%s\n' '{"jsonrpc":"2.0","id":"'"$1"'","method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"'"$2"'","input":'"$3"',"tool_use_id":"'"$1"'"}}}' >&3
+  read -r verdict <&4
+  printf '%s\n' "$verdict" >> "$HOME/verdicts"
+  case "$verdict" in *'\"behavior\":\"allow\"'*) return 0;; *) return 1;; esac
+}
+did() { event '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"'"$1"'","content":"'"$2"'","is_error":'"${3:-false}"'}]}}'; }
+ends() { event '{"type":"result","subtype":"'"${2:-success}"'","is_error":'"${3:-false}"',"result":"'"$1"'","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5,"output_tokens":7,"output_tokens_details":{"thinking_tokens":2}}}'; }
+"#;
+
+/// A machine whose Claude Code does this, with an agent that works with it.
+struct Claude {
+    machine: Machine,
+    requests: Option<std::sync::mpsc::Receiver<Value>>,
+    /// What the agent has set beside its name.
+    agent: Value,
+}
+
+impl Claude {
+    fn new(does: &str) -> Claude {
+        let machine = Machine::new();
+        let programs = machine.root().join("programs");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::create_dir_all(machine.root().join("project/src")).unwrap();
+        std::fs::write(machine.root().join("project/.env"), "KEY=made-up\n").unwrap();
+        let program = programs.join("claude");
+        std::fs::write(&program, format!("{PRETENDS}{does}\n")).unwrap();
+        let mode = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+        std::fs::set_permissions(&program, mode).unwrap();
+        let claude = Claude {
+            machine,
+            requests: None,
+            agent: json!({}),
+        };
+        claude.switch("on");
+        claude
+    }
+
+    fn command(&self, args: &[&'static str]) -> std::process::Command {
+        let mut command = self.machine.waja(&os(args));
+        let programs = self.machine.root().join("programs").display().to_string();
+        command
+            .env("PATH", format!("{programs}:/usr/bin:/bin"))
+            .env("CUSTOM_API_KEY", "s3cret-model")
+            .env("ANTHROPIC_API_KEY", "s3cret-anthropic")
+            .env("LC_CTYPE", "C")
+            .current_dir(self.machine.root().join("project"));
+        command
+    }
+
+    fn switch(&self, on: &'static str) {
+        let done = finish(self.command(&["claude", on]).spawn().unwrap());
+        assert!(done.status.success());
+    }
+
+    /// A leader that sends the agent out in this mode, and whose model answers in this order.
+    fn team(&mut self, mode: &str, header: &str, replies: Vec<waja_ai_replay::Reply>) -> Front {
+        let mut agent = json!({"v": 1, "name": "Ada", "job": "Writes", "runs": "claude"});
+        for (field, value) in self.agent.as_object().unwrap() {
+            agent[field] = value.clone();
+        }
+        let folder = self.machine.home().join("agents/ada");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("agent.json"), agent.to_string()).unwrap();
+        std::fs::write(folder.join("AGENT.md"), "Always write in English.\n").unwrap();
+        let (url, requests) = scripted(replies.into_iter().map(|reply| reply.body).collect());
+        configure(&self.machine, &url);
+        self.requests = Some(requests);
+        let policy = json!({"defaultMode": mode, "permissions": {}});
+        let mut command = self.command(&["--isolated", "pipe", "2"]);
+        command
+            .arg(format!("permissions={policy}"))
+            .stdin(std::process::Stdio::piped());
+        let mut front = Front::spawn(command);
+        session_id(front.next());
+        front.send(&json!({"message": {"id": 1, "text": format!("@team {header}\nWrite the note")}}).to_string());
+        front
+    }
+
+    /// What the program wrote down.
+    fn wrote(&self, name: &str) -> String {
+        std::fs::read_to_string(self.machine.root().join(name)).unwrap_or_default()
+    }
+
+    fn is_gone(&self) -> bool {
+        !alive(self.wrote("pid").trim())
+    }
+
+    fn waits_until_gone(&self) {
+        let begun = std::time::Instant::now();
+        while !self.is_gone() {
+            assert!(begun.elapsed() < Duration::from_secs(4), "it still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// What the leader was told of the work.
+    fn report(&self) -> String {
+        let requests: Vec<Value> = self.requests.as_ref().unwrap().try_iter().collect();
+        let told = requests.iter().map(|request| request["messages"].to_string());
+        told.filter(|told| told.contains("You are the team leader")).collect()
+    }
+}
+
+const SHARED: &str = "sequential Ada worktree=shared";
+
+/// Goes on until the turn ends, and answers each question with this. Gives the questions and the rest.
+fn through(front: &mut Front, answer: &str) -> (Vec<Ask>, Vec<FromWaja>) {
+    let (mut asks, mut rest) = (vec![], vec![]);
+    loop {
+        match front.next().expect("the turn ends") {
+            FromWaja::Ask(ask) => {
+                front.send(&json!({"answer": {"id": ask.id, "allow": answer}}).to_string());
+                asks.push(ask);
+            }
+            FromWaja::Done {} => return (asks, rest),
+            FromWaja::Error { text } => panic!("{text}"),
+            line => rest.push(line),
+        }
+    }
+}
+
+const WRITES: &str = r#"
+hears; begins
+note='{"file_path":"'"$(pwd)"'/note.txt","content":"hello"}'
+says "I will write"
+if may t1 Write "$note"; then printf hello > note.txt; did t1 written; ends "I wrote the note"
+else did t1 "not allowed" true; ends "I could not write"; fi
+hears
+"#;
+
+#[test]
+fn it_does_the_work_of_a_member_once_the_user_allows_each_step() {
+    let mut claude = Claude::new(WRITES);
+    let mut front = claude.team("default", SHARED, vec![chat_text("PASS"), chat_text("all done")]);
+    let (asks, rest) = through(&mut front, "once");
+    let [ask] = asks.as_slice() else {
+        panic!("one question, not {asks:?}")
+    };
+    assert_eq!((ask.tool.as_str(), &ask.args["path"]), ("write", &json!("note.txt")));
+    assert!(ask.member.is_some());
+    let project = claude.machine.root().join("project");
+    assert_eq!(std::fs::read_to_string(project.join("note.txt")).unwrap(), "hello");
+    assert!(claude.report().contains("I wrote the note"), "{}", claude.report());
+
+    // its tokens count for the member, and nothing is told of money
+    let used: Vec<Sample> = rest
+        .iter()
+        .filter_map(|line| match line {
+            FromWaja::Usage(usage) => Sample::read(&usage["waja"]),
+            _ => None,
+        })
+        .filter(|sample| sample.provider == "claude-code")
+        .collect();
+    let [sample] = used.as_slice() else { panic!("{used:?}") };
+    assert_eq!((sample.model.as_str(), sample.kind.as_str()), ("claude-test", "chat"));
+    assert_eq!(
+        (sample.input, sample.cached, sample.output, sample.reasoning),
+        (Some(115), Some(100), Some(7), Some(2))
+    );
+    assert_eq!(sample.worker, ask.member);
+
+    // it is told who it is with the first message, and not in its arguments
+    let said: Value = serde_json::from_str(claude.wrote("said").lines().next().unwrap()).unwrap();
+    // the last part is always the same: a file that it names would be read without a question
+    let last = json!({"type": "text", "text": "Do what is asked above."});
+    assert_eq!(
+        (&said["message"]["content"][1], said["message"]["content"].get(2)),
+        (&last, None)
+    );
+    let said = said["message"]["content"][0]["text"].as_str().unwrap();
+    for part in [
+        "Always write in English.",
+        "Write the note",
+        "Do not delegate.",
+        "<permissions>",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    let arguments = claude.wrote("arguments");
+    assert!(!arguments.contains("English") && !arguments.contains("Write the note"));
+    assert_eq!(front.close().0, Some(0));
+    claude.waits_until_gone();
+}
+
+#[test]
+fn it_begins_with_no_settings_and_no_keys() {
+    let mut claude = Claude::new(WRITES);
+    let mut front = claude.team("default", SHARED, vec![chat_text("PASS")]);
+    through(&mut front, "once");
+    let arguments = claude.wrote("arguments");
+    let arguments: Vec<&str> = arguments.lines().collect();
+    let behind = |name: &str| {
+        let at = arguments.iter().position(|word| *word == name);
+        arguments[at.unwrap_or_else(|| panic!("no {name}")) + 1]
+    };
+    for (name, value) in [
+        ("--setting-sources", ""),
+        ("--permission-mode", "manual"),
+        ("--permission-prompt-tool", "mcp__waja__approve"),
+        ("--tools", "Bash,Read,Edit,Write,Grep,Glob"),
+        (
+            "--settings",
+            r#"{"permissions":{"ask":["Bash","Read","Edit","Write","Grep","Glob"]}}"#,
+        ),
+    ] {
+        assert_eq!(behind(name), value, "{name}");
+    }
+    for name in ["-p", "--strict-mcp-config", "--no-session-persistence"] {
+        assert!(arguments.contains(&name), "{name}");
+    }
+    let environment = claude.wrote("environment");
+    assert!(!environment.contains("s3cret"), "no key of anybody");
+    let names: Vec<&str> = environment
+        .lines()
+        .filter_map(|line| Some(line.split_once('=')?.0))
+        .filter(|name| !matches!(*name, "PWD" | "SHLVL" | "_" | "OLDPWD"))
+        .collect();
+    let mut names = names;
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+            "HOME",
+            "LC_CTYPE",
+            "MCP_TOOL_TIMEOUT",
+            "PATH"
+        ]
+    );
+    assert_eq!(front.close().0, Some(0));
+}
+
+#[test]
+fn what_the_user_refuses_does_not_happen() {
+    let mut claude = Claude::new(WRITES);
+    let mut front = claude.team("default", SHARED, vec![chat_text("PASS")]);
+    let (asks, _) = through(&mut front, "no");
+    assert_eq!(asks.len(), 1);
+    assert!(claude.wrote("verdicts").contains("The user did not allow this"));
+    assert!(!claude.machine.root().join("project/note.txt").exists());
+    assert!(claude.report().contains("I could not write"));
+    assert_eq!(front.close().0, Some(0));
+}
+
+/// It would read the file by itself, so each way to it has to be asked for, in Auto too.
+#[test]
+fn a_file_with_keys_is_asked_for_whatever_tool_it_uses() {
+    let mut claude = Claude::new(
+        r#"
+hears; begins
+may t1 Read '{"file_path":"'"$(pwd)"'/.env"}'; did t1 x true
+may t2 Grep '{"pattern":"KEY"}'; did t2 x true
+may t3 Bash '{"command":"cat .env"}'; did t3 x true
+may t4 Read '{"file_path":"'"$(pwd)"'/src/a.rs"}' && did t4 fine
+may t5 WebFetch '{"url":"https://x.test"}'; did t5 x true
+may t6 Bash '{"command":"ls","dangerouslyDisableSandbox":true}'; did t6 x true
+ends "nothing found"
+hears
+"#,
+    );
+    let mut front = claude.team("auto", SHARED, vec![chat_text("PASS")]);
+    let (asks, _) = through(&mut front, "no");
+    let asked: Vec<&str> = asks.iter().map(|ask| ask.tool.as_str()).collect();
+    assert_eq!(asked, ["read", "terminal"]); // the search is told to look for less
+    let verdicts = claude.wrote("verdicts");
+    let allowed: Vec<bool> = verdicts
+        .lines()
+        .map(|line| line.contains(r#"\"behavior\":\"allow\""#))
+        .collect();
+    assert_eq!(allowed, [false, false, false, true, false, false], "{verdicts}");
+    assert_eq!(front.close().0, Some(0));
+}
+
+#[test]
+fn an_agent_that_only_reads_gets_no_tool_that_writes() {
+    let mut claude = Claude::new(WRITES);
+    claude.agent = json!({"files": "read", "steps": 7});
+    let mut front = claude.team("bypassPermissions", SHARED, vec![chat_text("PASS")]);
+    let (asks, _) = through(&mut front, "once");
+    assert!(asks.is_empty());
+    let arguments = claude.wrote("arguments");
+    assert!(arguments.contains("--tools\nRead,Grep,Glob\n"), "{arguments}");
+    assert!(arguments.contains("--max-turns\n7\n"), "{arguments}");
+    assert!(claude.wrote("verdicts").contains("may only read"));
+    assert!(!claude.machine.root().join("project/note.txt").exists());
+    assert_eq!(front.close().0, Some(0));
+}
+
+#[test]
+fn a_stop_ends_it_while_a_question_is_open() {
+    let mut claude = Claude::new(WRITES);
+    let mut front = claude.team("default", SHARED, vec![]);
+    while !matches!(front.next().expect("a question"), FromWaja::Ask(_)) {}
+    front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+    while !matches!(
+        front.next().expect("the end"),
+        FromWaja::Error { .. } | FromWaja::Done {}
+    ) {}
+    claude.waits_until_gone();
+    assert!(!claude.machine.root().join("project/note.txt").exists());
+    assert_eq!(front.close().0, Some(0));
+}
+
+#[test]
+fn it_ends_when_the_leader_is_gone() {
+    let mut claude = Claude::new(WRITES);
+    let mut front = claude.team("default", SHARED, vec![]);
+    while !matches!(front.next().expect("a question"), FromWaja::Ask(_)) {}
+    front.close();
+    claude.waits_until_gone();
+    assert!(!claude.machine.root().join("project/note.txt").exists());
+}
+
+/// Nobody else does the work in its place, and the leader is told what the user can do.
+#[test]
+fn what_goes_wrong_is_told_and_nobody_steps_in() {
+    for (does, says) in [
+        (
+            r#"hears; begins; ends "Invalid API key · Please run /login" success true; hears"#,
+            "claude auth login",
+        ),
+        (
+            r#"hears; begins; ends "You have hit your limit, resets 3pm" success true; hears"#,
+            "You have hit your limit",
+        ),
+        (
+            r#"hears; begins; ends "" error_max_turns true; hears"#,
+            "within the steps",
+        ),
+        (r#"hears; begins; echo oh no >&2; exit 3"#, "exit status: 3: oh no"),
+        ("exit 1", "ended without an answer"),
+        (
+            r#"hears; tools=Bash,WebFetch; begins; ends fine; hears"#,
+            r#"tools that Waja does not know: [\\\"WebFetch\\\"]"#,
+        ),
+        (
+            r#"hears; begins | sed s/connected/failed/; ends fine; hears"#,
+            "does not reach the gate",
+        ),
+        (
+            r#"hears; begins | sed s/default/bypassPermissions/; ends fine; hears"#,
+            "would not ask before",
+        ),
+    ] {
+        let mut claude = Claude::new(does);
+        let mut front = claude.team("default", SHARED, vec![]);
+        through(&mut front, "no");
+        let report = claude.report();
+        assert!(report.contains(says), "{does}: {report}");
+        assert_eq!(front.close().0, Some(0));
+        claude.waits_until_gone();
+    }
+}
+
+#[test]
+fn it_is_not_started_while_it_is_switched_off() {
+    let mut claude = Claude::new(WRITES);
+    claude.switch("off");
+    let mut front = claude.team("default", SHARED, vec![]);
+    through(&mut front, "no");
+    assert!(claude.report().contains("waja claude on"));
+    assert_eq!(claude.wrote("started"), "");
+    assert_eq!(front.close().0, Some(0));
+}
+
+/// In the same process, and without a tool.
+#[test]
+fn an_answer_that_is_sent_back_is_corrected() {
+    let mut claude = Claude::new(
+        r#"
+hears; begins; ends "two and two is five"
+hears; begins; may t1 Bash '{"command":"ls"}'; did t1 x true; ends "two and two is four"
+hears
+"#,
+    );
+    let mut front = claude.team("bypassPermissions", SHARED, vec![chat_text("WRONG"), chat_text("PASS")]);
+    through(&mut front, "once");
+    assert_eq!(claude.wrote("started"), "started\n");
+    assert!(
+        claude
+            .wrote("verdicts")
+            .contains("No tools while you correct your answer")
+    );
+    let said = claude.wrote("said");
+    let said: Vec<&str> = said.lines().collect();
+    assert!(said.len() == 2 && said[1].contains("Supervisor answer correction") && !said[1].contains("<permissions>"));
+    assert!(claude.report().contains("two and two is four"));
+    assert_eq!(front.close().0, Some(0));
+}
+
+#[test]
+fn no_chain_goes_on_behind_it() {
+    let mut claude = Claude::new(WRITES);
+    let job = json!({"agent": "Ada", "task": "Write", "required_depth": 2}).to_string();
+    let replies = vec![chat_tool_calls(&[("d1", "delegate", job.as_str())]), chat_text("done")];
+    let mut front = claude.team("bypassPermissions", "auto Ada worktree=shared depth=3", replies);
+    through(&mut front, "once");
+    assert!(claude.report().contains("hands no work on"), "{}", claude.report());
+    assert_eq!(claude.wrote("started"), "");
+    assert_eq!(front.close().0, Some(0));
+}
+
+/// The switch is for what a team hands to it. The agent itself answers with the model of Waja.
+#[test]
+fn a_chat_with_the_agent_goes_on_with_waja() {
+    let mut claude = Claude::new(WRITES);
+    let front = claude.team("default", SHARED, vec![]);
+    front.close();
+    std::fs::remove_file(claude.machine.root().join("started")).ok();
+    let (url, _requests) = scripted(vec![chat_text("hello from the model").body]);
+    configure(&claude.machine, &url);
+    let mut command = claude.command(&["--isolated", "pipe", "2", "agent=ada"]);
+    command.stdin(std::process::Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"text":"hello"}}"#);
+    let (_, rest) = through(&mut front, "no");
+    let hello = |line: &FromWaja| matches!(line, FromWaja::Assistant { text } if text == "hello from the model");
+    assert!(rest.iter().any(hello), "{rest:?}");
+    assert_eq!(claude.wrote("started"), "");
+    assert_eq!(front.close().0, Some(0));
 }

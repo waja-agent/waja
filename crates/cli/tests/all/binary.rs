@@ -143,7 +143,7 @@ fn a_relative_home_is_in_the_working_directory() {
 
 /// A front end: `waja --isolated ... pipe 2` on real pipes. What it says is read by a thread, so a
 /// test waits for a line or for the end of the output, never for a time.
-struct Front {
+pub struct Front {
     child: Child,
     input: Option<ChildStdin>,
     lines: mpsc::Receiver<String>,
@@ -161,7 +161,7 @@ impl Front {
         Front::spawn(command)
     }
 
-    fn spawn(mut command: Command) -> Front {
+    pub fn spawn(mut command: Command) -> Front {
         let mut child = command.spawn().unwrap();
         let input = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
@@ -177,7 +177,7 @@ impl Front {
         Front { child, input, lines }
     }
 
-    fn send(&mut self, line: &str) {
+    pub fn send(&mut self, line: &str) {
         let input = self.input.as_mut().expect("the input is open");
         writeln!(input, "{line}")
             .and_then(|()| input.flush())
@@ -185,7 +185,7 @@ impl Front {
     }
 
     /// The next line of stdout, as the front end decodes it; `None` once the output ended.
-    fn next(&mut self) -> Option<FromWaja> {
+    pub fn next(&mut self) -> Option<FromWaja> {
         match self.lines.recv_timeout(LIMIT) {
             Ok(line) => Some(decode_from(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))),
             Err(mpsc::RecvTimeoutError::Disconnected) => None,
@@ -198,7 +198,7 @@ impl Front {
 
     /// Closes the input and waits for the process to end, at most [`ENDS`]. Gives what it still said
     /// and what it wrote to stderr.
-    fn close(mut self) -> (Option<i32>, Vec<FromWaja>, String) {
+    pub fn close(mut self) -> (Option<i32>, Vec<FromWaja>, String) {
         drop(self.input.take());
         let mut rest = Vec::new();
         while let Some(message) = self.next() {
@@ -226,7 +226,7 @@ const MESSAGE: &str = r#"{"message":{"id":1,"text":"hello"}}"#;
 const NO_MODEL: &str = "No model is set. Run /model to choose one.";
 
 /// The id a `session` line gives.
-fn session_id(first: Option<FromWaja>) -> String {
+pub fn session_id(first: Option<FromWaja>) -> String {
     match first {
         Some(FromWaja::Session { id, protocol, .. }) => {
             assert_eq!(protocol, 2);

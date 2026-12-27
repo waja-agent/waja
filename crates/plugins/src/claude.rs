@@ -6,6 +6,7 @@
 
 pub mod ask;
 pub mod door;
+mod talk;
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
@@ -37,6 +38,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             ],
         },
     );
+    talk::setup(setup);
     Ok(())
 }
 

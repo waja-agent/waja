@@ -19,7 +19,9 @@ use waja_ext::{
     chat, gate,
     tools::{self, Tool, ToolResult},
 };
-use waja_protocol::{Agent, AgentSettings, Compose, FromWaja, ModelChoice, StepState, ToWaja, decode_from, encode_to};
+use waja_protocol::{
+    Agent, AgentSettings, Compose, FromWaja, ModelChoice, Runs, StepState, ToWaja, decode_from, encode_to,
+};
 use waja_util::workcopy::Source;
 use waja_util::{Error, Result, child::Pipe, text::shorten};
 
@@ -31,6 +33,8 @@ pub(crate) struct Hand {
     pub name: String,
     pub job: String,
     pub model: ModelChoice,
+    /// Whose program does its work.
+    pub runs: Runs,
 }
 
 /// Every agent that can be used, the hidden ones too.
@@ -38,13 +42,23 @@ pub(crate) fn hands(app: &App) -> Vec<Hand> {
     let mut names = BTreeSet::new();
     let usable = files::all(app).into_iter().filter_map(|(id, agent)| {
         let AgentSettings {
-            mut name, job, model, ..
+            mut name,
+            job,
+            model,
+            runs,
+            ..
         } = agent.ok()?.settings;
         // files written by hand may give two agents one name
         while !names.insert(name.clone()) {
             name = format!("{name} ({id})");
         }
-        Some(Hand { id, name, job, model })
+        Some(Hand {
+            id,
+            name,
+            job,
+            model,
+            runs,
+        })
     });
     usable.collect()
 }
@@ -172,6 +186,11 @@ pub(crate) fn setup(setup: &mut Setup) {
         }
         Ok(())
     });
+}
+
+/// Whether a worker is only to change its answer now, without any tool.
+pub(crate) fn is_correcting(app: &App) -> bool {
+    app.state::<State>().revising.get()
 }
 
 /// The turn is over, and its team with it.
@@ -606,6 +625,14 @@ impl Team {
         jobs: Vec<Job>,
     ) -> LocalBoxFuture<'a, Result<Batch>> {
         Box::pin(async move {
+            // ahead of all work: a chain cannot go on behind one that hands nothing on
+            let ends = |job: &&Job| job.required > depth && job.hand.runs == Runs::Claude;
+            if let Some(job) = jobs.iter().find(ends) {
+                return Err(Error::Runtime(format!(
+                    "{} works with Claude Code and hands no work on. Choose another member for a chain to level {}",
+                    job.hand.name, job.required
+                )));
+            }
             let size = jobs.len();
             let results = join_all(jobs.iter().map(|job| async move {
                 let slot = self.pool.admit(depth).await?;
@@ -768,10 +795,8 @@ impl Team {
             return Err(Error::Interrupted { partial: None });
         }
         let mut member = format!("member={}", work.parent);
-        if work.depth < self.pool.depth()
-            && self.pool.remaining() > 0
-            && (work.required == 1 || work.required > work.depth)
-        {
+        let hands_on = work.hand.runs == Runs::Waja && work.depth < self.pool.depth();
+        if hands_on && self.pool.remaining() > 0 && (work.required == 1 || work.required > work.depth) {
             let ids: Vec<_> = self.hands.iter().map(|hand| hand.id.as_str()).collect();
             member.push(':');
             member.push_str(&ids.join(","));
@@ -854,7 +879,10 @@ impl Team {
                         )
                     } else if work.required > 1 {
                         "You are the final required worker. Complete the task yourself. Do not delegate.".into()
-                    } else if work.depth < self.pool.depth() && self.pool.remaining() > 0 {
+                    } else if work.hand.runs == Runs::Waja
+                        && work.depth < self.pool.depth()
+                        && self.pool.remaining() > 0
+                    {
                         "Delegate only a smaller independent subtask when needed.".into()
                     } else {
                         "Do not delegate.".into()

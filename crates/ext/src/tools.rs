@@ -148,6 +148,11 @@ impl StepState {
         self.unsuccessful.set(Outcome::Stopped);
     }
 
+    /// It did not run, as it was not allowed.
+    pub fn mark_blocked(&self) {
+        self.unsuccessful.set(Outcome::Blocked);
+    }
+
     /// Shared by the live FINISH hook and the transcript writer.
     pub fn outcome(&self) -> Outcome {
         match self.ok.get() {
