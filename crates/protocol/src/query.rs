@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::{
     AgentDetail, AgentItem, AppDetail, AppItem, Checked, LibraryItem, Member, Object, Piece, PieceText, Plan, Quota,
-    RoomDetail, RoomItem, Sample, Share, SkillDetail, SkillItem, StepState, ThreadItem, field, number, parse, put,
-    put_some, some_text, text,
+    RoomDetail, RoomItem, RuleFile, Sample, Share, SkillDetail, SkillItem, StepState, ThreadItem, field, number, parse,
+    put, put_some, some_text, text,
 };
 
 /// One answer of `waja query` or of a command that changes something.
@@ -49,6 +49,8 @@ pub enum Query {
     Room(Box<RoomDetail>),
     /// What is left of the plans of the user.
     Quota(Vec<Quota>),
+    /// The permission rules that hold in the folder, those that count most first.
+    Permissions(Vec<RuleFile>),
     /// What was asked for is done, and kept.
     Ok {},
     /// A kind this version does not know; its name.
@@ -303,6 +305,7 @@ const KINDS: &[&str] = &[
     "rooms",
     "room",
     "quota",
+    "permissions",
     "ok",
 ];
 const ITEM_KINDS: &[&str] = &[
@@ -588,6 +591,7 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
         "rooms" => Query::Rooms(list(kind, value, |o| RoomItem::read(kind, o))?),
         "room" => Query::Room(Box::new(RoomDetail::read(kind, object(kind, value)?)?)),
         "quota" => Query::Quota(list(kind, value, |o| Quota::read(kind, o))?),
+        "permissions" => Query::Permissions(list(kind, value, |o| RuleFile::read(kind, o))?),
         "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
     })
@@ -812,6 +816,7 @@ pub fn encode_query(answer: &Query) -> String {
         Query::Rooms(rooms) => ("rooms", rooms.iter().map(RoomItem::value).collect()),
         Query::Room(detail) => ("room", detail.value()),
         Query::Quota(plans) => ("quota", plans.iter().map(Quota::value).collect()),
+        Query::Permissions(files) => ("permissions", files.iter().map(RuleFile::value).collect()),
         Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
     };

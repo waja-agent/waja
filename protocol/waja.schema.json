@@ -276,6 +276,8 @@
     },
     "allow": { "type": "string", "enum": ["once", "turn", "no"] },
     "key_state": { "type": "string", "enum": ["set", "missing", "not_needed"] },
+    "rule_kind": { "type": "string", "enum": ["app", "own", "project", "claude", "managed", "parent"], "description": "Whose rules they are: what the app sent, the user in the home of Waja, a project, the settings of Claude Code, those of an organization for Claude Code, or the session that this one works for." },
+    "rule_effect": { "type": "string", "enum": ["allow", "ask", "deny"] },
     "quota_state": { "type": "string", "enum": ["ok", "signed_out", "missing", "off", "unreadable"], "description": "Why there are numbers, or none: ok, the user is not signed in, the program is not there, it is switched off, or it was asked and gave none." },
     "hint": {
       "type": "object",
@@ -660,6 +662,23 @@
               "read": { "type": "integer", "description": "Unix seconds of when the provider told it." },
               "why": { "type": "string" },
               "help": { "type": "string", "description": "What the user can do: a command for the terminal, or a page." } } } } } },
+        { "required": ["permissions"], "properties": { "permissions": {
+          "description": "The answer to query permissions: the files with permission rules that hold in this folder, those that count most first. Between files a denial counts more than a question, and a question more than what is allowed.",
+          "type": "array", "items": {
+            "type": "object", "required": ["kind", "grants", "rules"],
+            "properties": {
+              "file": { "type": "string", "description": "Missing for what the app sent." },
+              "kind": { "$ref": "#/$defs/rule_kind" },
+              "grants": { "type": "boolean", "description": "Whether what it allows counts. That of a project counts once the user trusts it, and that of Claude Code never." },
+              "rules": { "type": "array", "items": {
+                "type": "object", "required": ["effect", "rule"],
+                "properties": {
+                  "effect": { "$ref": "#/$defs/rule_effect" },
+                  "rule": { "type": "string", "description": "As it was written: Bash(git push *). One of the ordered rules, of which the last match wins, is its action and its resource: shell git push *." } } } },
+              "skipped": { "description": "Rules that are not used. Missing: none.", "type": "array", "items": {
+                "type": "object", "required": ["rule", "why"],
+                "properties": { "rule": { "type": "string" }, "why": { "type": "string" } } } },
+              "broken": { "type": "string", "description": "Why the file could not be read, or not all of it, and never a piece of it. Every call is asked for then." } } } } } },
         { "required": ["setup"], "properties": { "setup": {
           "type": "object", "required": ["provider", "model", "url", "key", "ready"],
           "properties": {

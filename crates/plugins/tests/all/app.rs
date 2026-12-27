@@ -3039,6 +3039,64 @@ fn one_folder_is_trusted_for_a_front_end() {
 }
 
 #[test]
+fn the_permission_rules_are_told_by_their_files() {
+    let world = World::new();
+    let cwd = world.boot().cwd;
+    let home = world.boot().user_home;
+    let write = |file: PathBuf, permissions: Value| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let settings = json!({"env": {"TOKEN": "s3cret"}, "permissions": permissions, "model": "s3cret"});
+        fs::write(file, settings.to_string()).unwrap();
+    };
+    assert_eq!(query(&world, "permissions").value(), json!({"permissions": []}));
+    let ordered = json!({"action": "shell", "resource": "git *", "effect": "ask"});
+    configure(
+        &world,
+        json!({"permissions": {"allow": ["Bash(npm run *)", "*"], "rules": [ordered]}}),
+    );
+    write(
+        cwd.join(".waja/config.json"),
+        json!({"allow": ["Edit"], "deny": ["Bash(x"]}),
+    );
+    write(
+        home.join(".claude/settings.json"),
+        json!({"allow": ["Bash"], "deny": ["Bash(rm *)"]}),
+    );
+    fs::create_dir_all(cwd.join(".claude")).unwrap();
+    fs::write(cwd.join(".claude/settings.json"), "{\n\"env\": s3cret").unwrap();
+    let own = json!({
+        "file": tilde(&world, &world.boot().home.join("config.json")), "kind": "own", "grants": true,
+        "rules": [{"effect": "allow", "rule": "Bash(npm run *)"}, {"effect": "ask", "rule": "shell git *"}],
+        "skipped": [{"rule": "*", "why": "a pattern for tools cannot allow"}],
+    });
+    let project = json!({
+        "file": tilde(&world, &cwd.join(".waja/config.json")), "kind": "project", "grants": false,
+        "rules": [{"effect": "allow", "rule": "Edit"}],
+        "skipped": [{"rule": "Bash(x", "why": "a bracket does not end"}],
+    });
+    let claude = json!({
+        "file": "~/.claude/settings.json", "kind": "claude", "grants": false,
+        "rules": [{"effect": "deny", "rule": "Bash(rm *)"}],
+    });
+    let broken = json!({
+        "file": tilde(&world, &cwd.join(".claude/settings.json")), "kind": "claude", "grants": false, "rules": [],
+        "broken": "line 2, column 8",
+    });
+    let said = query(&world, "permissions");
+    assert!(!said.out.contains("s3cret"), "{}", said.out);
+    assert_eq!(said.value(), json!({"permissions": [own, project, claude, broken]}));
+    assert!(query(&world, "permissions all").error().contains("takes nothing more"));
+}
+
+/// A path as the user knows it.
+fn tilde(world: &World, path: &Path) -> String {
+    match path.strip_prefix(world.boot().user_home) {
+        Ok(below) => format!("~/{}", below.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+#[test]
 fn a_change_says_nothing_of_folders_that_are_not_decided() {
     let world = World::new();
     save_chat(&world, "one", json!({}), &["x"], None, 1_700_000_000);

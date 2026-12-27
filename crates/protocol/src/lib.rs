@@ -17,6 +17,7 @@ mod library;
 mod query;
 mod quota;
 mod room;
+mod rule_file;
 mod sample;
 mod team;
 pub use agents::{
@@ -32,6 +33,7 @@ pub use room::{
     AgentNow, BoardLine, Doing, LineEnd, LineKind, RoomCause, RoomDetail, RoomItem, RoomNow, RoomOrder, RoomSave,
     RoomTurn, ThreadItem, ThreadState, addressed, mention,
 };
+pub use rule_file::{RuleFile, RuleKind, SkippedRule};
 pub use sample::Sample;
 pub use team::{Did, Member};
 

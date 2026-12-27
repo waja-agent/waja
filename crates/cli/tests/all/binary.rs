@@ -423,6 +423,38 @@ fn stdout_holds_only_the_protocol() {
 }
 
 #[test]
+fn a_session_begins_with_what_is_wrong_with_the_permission_rules() {
+    for (rules, told) in [
+        (r#"["Bash(rm *)"]"#, ""),
+        (
+            r#"["Bash(rm *)","TodoWrite"]"#,
+            "The permissions in ~/.claude/settings.json hold a rule that is not used",
+        ),
+    ] {
+        let machine = Machine::new();
+        std::fs::create_dir(machine.root().join(".claude")).unwrap();
+        let settings = format!(r#"{{"env":{{"A":"s3cret"}},"permissions":{{"deny":{rules}}}}}"#);
+        std::fs::write(machine.root().join(".claude/settings.json"), settings).unwrap();
+        let mut front = Front::start(&machine, &["--isolated", "pipe", "2"]);
+        session_id(front.next());
+        let (code, _, err) = front.close();
+        assert_eq!(code, Some(0), "{err}");
+        assert!(
+            err.starts_with(told) && err.lines().count() == usize::from(!told.is_empty()),
+            "{err:?}"
+        );
+        let output = finish(machine.waja(&os(&["query", "permissions"])).spawn().unwrap());
+        assert!(
+            text(&output.stdout).contains(r#""rule":"Bash(rm *)""#),
+            "{}",
+            text(&output.stdout)
+        );
+        assert_eq!(text(&output.stderr), "");
+        assert!(!format!("{err}{}", text(&output.stdout)).contains("s3cret"));
+    }
+}
+
+#[test]
 fn query_works_on_an_empty_home() {
     let machine = Machine::new();
     let output = finish(machine.waja(&os(&["query", "chats"])).spawn().unwrap());

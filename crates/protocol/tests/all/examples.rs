@@ -513,6 +513,31 @@ fn a_quota_tells_what_is_left_and_never_less_than_nothing() {
 }
 
 #[test]
+fn a_file_with_rules_from_a_later_version_is_read_all_the_same() {
+    let line = r#"{"permissions":[{"kind":"from_the_future","grants":false,"rules":[{"effect":"maybe","rule":"Bash"},{"effect":"deny","rule":"Edit"}]}]}"#;
+    let Ok(Query::Permissions(files)) = decode_query(line) else {
+        panic!("{line} is a list of files");
+    };
+    let RuleFile { file, kind, rules, .. } = &files[0];
+    assert_eq!((file, kind), (&None, &RuleKind::Unknown));
+    assert_eq!(rules, &[(PermissionEffect::Deny, "Edit".to_owned())]);
+    assert!(files[0].skipped.is_empty() && files[0].broken.is_none());
+    for (wrong, what) in [
+        (r#"{"kind":"own","grants":true}"#, "rules"),
+        (r#"{"kind":"own","grants":true,"rules":["Edit"]}"#, "rules"),
+        (r#"{"kind":"own","rules":[]}"#, "grants"),
+        (r#"{"grants":true,"rules":[]}"#, "kind"),
+        (
+            r#"{"kind":"own","grants":true,"rules":[],"skipped":[{"rule":"x"}]}"#,
+            "why",
+        ),
+    ] {
+        let error = decode_query(&format!(r#"{{"permissions":[{wrong}]}}"#)).expect_err(wrong);
+        assert!(error.contains("permissions") && error.contains(what), "{error}");
+    }
+}
+
+#[test]
 fn a_provider_is_opened_with_a_key_unless_it_says_that_the_user_signs_in() {
     let of = |more: &str| {
         let line = format!(

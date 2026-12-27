@@ -551,7 +551,7 @@ Rules a front end has to know:
 Short commands run once and print one line of JSON on stdout (they are not part of a chat, and each needs its own process):
 
 ```bash
-waja query chats | chat <id> [until=<at>] | context <id> [<place>] | models | providers | quota | setup | folder
+waja query chats | chat <id> [until=<at>] | context <id> [<place>] | models | providers | quota | permissions | setup | folder
 waja query agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library
 waja query rooms | room <id> [before=<line>]          # the rooms with their threads, and the last lines of one board
 echo "New name" | waja chat rename <id>

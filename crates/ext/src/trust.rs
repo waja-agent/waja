@@ -10,12 +10,13 @@ use waja_core::ui::{self, Write};
 use waja_core::{App, kernel, paths};
 use waja_util::{Error, Result};
 
-use crate::{commands as life, session};
+use crate::{commands as life, gate, session};
 
 pub const PLUGIN: Plugin = Plugin { id: "trust", setup };
 
-/// The commands that say nothing of what is not decided on, nor of what is left of the move of the config: `trust` decides, and the others are
-/// asked often by a front end, which reads only their answer and shows stderr as the error.
+/// The commands that say nothing of what is not decided on, of permission rules that are not used, nor of what is
+/// left of the move of the config: `trust` decides, and the others are asked often by a front end, which reads only
+/// their answer and shows stderr as the error.
 const QUIET: &[&str] = &["trust", "query", "chat", "key"];
 /// What a front end reads when one folder was decided: the answer `ok` of `waja_protocol::Query`.
 const OK: &str = r#"{"ok":{}}"#;
@@ -30,6 +31,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         if let Some(text) = paths::left(app) {
             warn(app, text)?;
         }
+        rules(app)?;
         ask(app)
     });
     commands::register(
@@ -65,6 +67,40 @@ fn ask(app: &App) -> Result<()> {
         paths::command(app)
     );
     warn(app, text)
+}
+
+/// Tells of the permission rules that are not used, and of the files that could not be read: one line for each file.
+fn rules(app: &App) -> Result<()> {
+    // the words are those of a file that anybody may have written
+    let clean = |text: &str| -> String {
+        let plain = text.chars().map(|c| if c.is_control() { ' ' } else { c });
+        plain.take(120).collect()
+    };
+    for source in gate::sources(app).iter() {
+        let mut said = Vec::new();
+        if let Some(why) = &source.broken {
+            said.push(format!(
+                "cannot be read ({why}), so every call has to be allowed by the user"
+            ));
+        }
+        if let Some((rule, why)) = source.skipped.first() {
+            let of = match source.skipped.len() {
+                1 => "hold a rule that is not used".to_owned(),
+                many => format!("hold {many} rules that are not used, the first"),
+            };
+            said.push(format!("{of}: {} ({})", clean(rule), clean(why)));
+        }
+        if !said.is_empty() {
+            let text = format!(
+                "The permissions in {} {}. `{} query permissions` tells more.",
+                clean(&source.name(app)),
+                said.join(", and "),
+                paths::command(app)
+            );
+            warn(app, text)?;
+        }
+    }
+    Ok(())
 }
 
 /// One line on stderr.

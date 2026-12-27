@@ -248,7 +248,7 @@ Rules:
 
 ### Task 8: Tell what holds
 
-**Files:** `protocol/waja.schema.json`, `protocol/examples/query.jsonl`, `crates/protocol/src/query.rs`, `crates/protocol/src/permissions.rs`, `crates/plugins/src/app.rs`, `crates/ext/src/trust.rs`, tests in `crates/protocol/tests/all/`, `crates/plugins/tests/all/app.rs`, `crates/cli/tests/all/binary.rs`
+**Files:** `protocol/waja.schema.json`, `protocol/examples/query.jsonl`, `crates/protocol/src/query.rs`, `crates/protocol/src/rule_file.rs`, `crates/plugins/src/app.rs`, `crates/ext/src/trust.rs`, tests in `crates/protocol/tests/all/`, `crates/plugins/tests/all/app.rs`, `crates/cli/tests/all/binary.rs`
 
 **Interfaces, produces:** `Query::Permissions(Vec<RuleFile>)`, for `waja query permissions`:
 
@@ -261,8 +261,8 @@ Rules:
 - `kind`: `app`, `own`, `project`, `claude`, `managed`, `parent`; another word is read as unknown. `skipped` and `broken` are left out when empty.
 - At the start of a session, one line on stderr for each file with `skipped` or `broken`, beside the line of `trust` and with the same commands left quiet.
 
-- [ ] Tests: the example against the schema and through both directions; the command with a file of each kind; stderr of `waja` with one bad rule and with none; no text of `env` anywhere.
-- [ ] Run them, see them fail, implement, both gates, commit "Tell which permission rules hold"
+- [x] Tests: the example against the schema and through both directions; the command with a file of each kind; stderr of `waja` with one bad rule and with none; no text of `env` anywhere.
+- [x] Run them, see them fail, implement, both gates, commit "Tell which permission rules hold"
 
 ### Task 9: The screens
 

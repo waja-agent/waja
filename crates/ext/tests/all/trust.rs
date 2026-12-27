@@ -380,3 +380,43 @@ fn nothing_is_said_for_what_a_front_end_asks_often() {
         assert_eq!(said, format!("Error: Unknown command: {first}\n"));
     }
 }
+
+#[test]
+fn what_is_wrong_with_permission_rules_is_told_in_a_line_for_each_file() {
+    let says = |text: &str| {
+        let t = start(Vec::new(), json!({}), None);
+        let file = t.app.user_home().join(".claude/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        run_help(&t.app);
+        (t.world.err.take(), paths::command(&t.app))
+    };
+    for (text, told) in [
+        (r#"{"permissions":{"deny":["Bash(rm *)"]}}"#, None),
+        (r#"{"env":{"A":"s3cret"}}"#, None),
+        (
+            r#"{"env":{"A":"s3cret"},"permissions":{"deny":["TodoWrite"]}}"#,
+            Some("hold a rule that is not used: TodoWrite (Waja has no tool TodoWrite)"),
+        ),
+        (
+            r#"{"permissions":{"deny":["Bash(\u001b[2J\n","TodoWrite"]}}"#,
+            Some("hold 2 rules that are not used, the first: Bash( [2J  (a bracket does not end)"),
+        ),
+        (
+            "{\"env\": s3cret",
+            Some("cannot be read (line 1, column 9), so every call has to be allowed by the user"),
+        ),
+        (
+            r#"{"permissions":{"deny":["TodoWrite", 7]}}"#,
+            Some(
+                "cannot be read (deny holds something that is no text), so every call has to be allowed by the user, and hold a rule that is not used: TodoWrite (Waja has no tool TodoWrite)",
+            ),
+        ),
+    ] {
+        let (said, waja) = says(text);
+        let line = told.map(|told| {
+            format!("The permissions in ~/.claude/settings.json {told}. `{waja} query permissions` tells more.\n")
+        });
+        assert_eq!(said, line.unwrap_or_default(), "{text}");
+    }
+}
