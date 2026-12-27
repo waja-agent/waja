@@ -11,6 +11,7 @@ use waja_util::Result;
 
 use super::super::{foreign, status, string};
 use super::files::{Source, found};
+use super::order::Ordered;
 use super::paths::Places;
 use super::{Deed, What};
 use crate::agents::files as agents;
@@ -67,21 +68,25 @@ impl Verdict {
 pub(in crate::gate) fn verdict(app: &App, tool: &str, args: &Settings, foreign: bool) -> Result<Option<Verdict>> {
     let found = found(app);
     let sources = &found.sources;
-    let strict =
-        |source: &Source| source.broken.is_some() || source.parsed.iter().any(|rule| rule.effect != Effect::Allow);
-    if !sources.iter().any(strict) {
+    if !sources.iter().any(Source::is_strict) {
         return Ok(None);
     }
     with_deeds(app, tool, args, foreign, |deeds| {
         let by = |effect: Effect| {
-            let rules = sources
-                .iter()
-                .flat_map(|source| source.parsed.iter().map(move |rule| (source, rule)));
-            let mut rules = rules.filter(|(_, rule)| rule.effect == effect);
-            let (source, rule) = rules.find(|(_, rule)| deeds.iter().any(|deed| rule.covers(deed)))?;
+            let said = |source: &Source| {
+                let mut rules = source.parsed.iter().filter(|rule| rule.effect == effect);
+                if let Some(rule) = rules.find(|rule| deeds.iter().any(|deed| rule.covers(deed))) {
+                    return Some(rule.text.clone());
+                }
+                let ordered = source.ordered.as_ref()?;
+                let mut said = deeds.iter().filter_map(|deed| ordered.says(deed));
+                let (_, rule) = said.find(|(says, _)| *says == effect)?;
+                Some(format!("{} {}", rule.action, rule.resource))
+            };
+            let (source, rule) = sources.iter().find_map(|source| Some((source, said(source)?)))?;
             Some(Verdict {
                 effect,
-                rule: rule.text.clone(),
+                rule,
                 from: source.name(app),
                 broken: false,
             })
@@ -112,6 +117,64 @@ pub(in crate::gate) fn verdict(app: &App, tool: &str, args: &Settings, foreign: 
         };
         broken.or_else(|| by(Effect::Ask)).or_else(own)
     })
+}
+
+/// Whether the rules allow all that a call does, and it is no command. That answers a question about a plain
+/// change alone: the caller sees to it.
+pub(in crate::gate) fn allows(app: &App, tool: &str, args: &Settings, foreign: bool) -> Result<bool> {
+    let found = found(app);
+    let granting: Vec<&Source> = found.sources.iter().filter(|source| source.grants).collect();
+    if tool == "terminal" || granting.is_empty() {
+        return Ok(false);
+    }
+    let allowed = |deed: &Deed| {
+        granting.iter().any(|source| {
+            let mut rules = source.parsed.iter().filter(|rule| rule.effect == Effect::Allow);
+            let ordered = source.ordered.as_ref();
+            rules.any(|rule| rule.covers(deed))
+                || ordered.is_some_and(|rules| matches!(rules.says(deed), Some((Effect::Allow, _))))
+        })
+    };
+    with_deeds(app, tool, args, foreign, |deeds| {
+        // one rule may allow the one file and another the next
+        let each = |deed: &Deed| match deed {
+            Deed::Files { tool, writes, named } => {
+                let one = |file: &PathBuf| {
+                    allowed(&Deed::Files {
+                        tool,
+                        writes: *writes,
+                        named: vec![file.clone()],
+                    })
+                };
+                !named.is_empty() && named.iter().all(one)
+            }
+            Deed::Agents(agents) => {
+                !agents.is_empty() && agents.iter().all(|names| allowed(&Deed::Agents(vec![names.clone()])))
+            }
+            deed => allowed(deed),
+        };
+        !deeds.is_empty() && deeds.iter().all(each)
+    })
+}
+
+/// Tells which plain commands the rules allow in `folder`: it has to be that of the work or lie in it.
+pub(in crate::gate) fn allows_command(app: &App, folder: &Path) -> impl Fn(&str) -> bool + use<> {
+    let found = found(app);
+    let real = |folder: &Path| folder.canonicalize().ok();
+    let inside = real(folder).is_some_and(|folder| real(&app.cwd()).is_some_and(|work| folder.starts_with(work)));
+    move |command| {
+        inside
+            && found.sources.iter().filter(|source| source.grants).any(|source| {
+                let mut rules = source.parsed.iter().filter(|rule| rule.effect == Effect::Allow);
+                let ordered = source.ordered.as_ref();
+                let deed = Deed::Command {
+                    text: command,
+                    folder: Path::new(""),
+                    home: Path::new(""),
+                };
+                rules.any(|rule| rule.covers(&deed)) || ordered.is_some_and(|rules| rules.allows_command(command))
+            })
+    }
 }
 
 /// Tells what a call does. Nothing for one that only waits.
@@ -164,7 +227,9 @@ fn with_deeds<T>(
                 server: &asks.server,
                 tool: asks.tool.as_deref(),
             });
-            return Ok(then(&[Deed::Search].into_iter().chain(asks).collect::<Vec<_>>()));
+            let query = text("query");
+            let search = [Deed::Search(&query)].into_iter();
+            return Ok(then(&search.chain(asks).collect::<Vec<_>>()));
         }
         "mcp" => {
             let (server, name) = (text("server"), text("name"));
@@ -198,7 +263,11 @@ fn called(app: &App, name: &str) -> Vec<String> {
 }
 
 /// The files that a search passes over, as a rule keeps them from being read.
-pub(crate) struct Hidden(Vec<Places>);
+pub(crate) struct Hidden {
+    places: Vec<Places>,
+    /// The same as rules of which the last match wins, and whether what they ask for was asked for already.
+    ordered: Vec<(Ordered, bool)>,
+}
 
 impl Hidden {
     /// For a search in `base`. Whoever was asked for that folder is not asked for a file in it again.
@@ -213,19 +282,40 @@ impl Hidden {
             },
             _ => None,
         });
-        Hidden(places.cloned().collect())
+        let ordered = sources
+            .iter()
+            .filter_map(|source| source.ordered.as_ref())
+            .filter(|rules| rules.is_strict());
+        let ordered = ordered.map(|rules| {
+            let asked = rules
+                .of_file(base, "read", false)
+                .is_some_and(|rule| rule.effect == Effect::Ask);
+            (rules.clone(), asked)
+        });
+        Hidden {
+            places: places.cloned().collect(),
+            ordered: ordered.collect(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.places.is_empty() && self.ordered.is_empty()
     }
 
     /// Whether a file is one of them. Of its folder it is known where it lies.
     pub fn has(&self, path: &Path) -> bool {
-        let links = !self.0.is_empty() && path.is_symlink();
-        self.0.iter().any(|places| match links {
+        if self.is_empty() {
+            return false;
+        }
+        let links = path.is_symlink();
+        let keeps = |rules: &Ordered, asked: bool| match rules.of_file(path, "read", false).map(|rule| rule.effect) {
+            Some(Effect::Deny) => true,
+            Some(Effect::Ask) => !asked,
+            _ => false,
+        };
+        self.places.iter().any(|places| match links {
             true => places.have(path),
             false => places.name(path),
-        })
+        }) || self.ordered.iter().any(|(rules, asked)| keeps(rules, *asked))
     }
 }

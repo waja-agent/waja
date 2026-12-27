@@ -103,7 +103,7 @@ pub(super) fn parts(command: &str) -> Vec<Part> {
     };
     finder.split(command, 0);
     let mut at = 0;
-    while at < finder.found.len() {
+    while at < finder.found.len() && finder.left > 0 {
         let depth = finder.found[at].depth + 1;
         for text in finder.found[at].beginnings().1 {
             finder.split(&text, depth);
@@ -125,9 +125,12 @@ pub(super) fn parts(command: &str) -> Vec<Part> {
 /// The commands in a text, each as it stands and without what is ahead of it: assignments, wrappers, the folder
 /// of the program.
 pub(super) fn pieces(command: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
+    let (mut read, mut seen) = (HashSet::new(), HashSet::new());
     let found = parts(command);
-    let texts = found.iter().flat_map(Part::texts);
+    let texts = found
+        .iter()
+        .filter(|part| read.insert(&part.words))
+        .flat_map(Part::texts);
     texts.filter(|text| seen.insert(text.clone())).collect()
 }
 

@@ -2,6 +2,7 @@
 //! them. A rule sees what a call says it does, and no further.
 
 mod files;
+mod order;
 mod paths;
 pub(super) mod text;
 mod verdict;
@@ -15,8 +16,8 @@ use waja_protocol::PermissionEffect as Effect;
 use super::{READS, Word, only_reads};
 pub use files::{Kind, Source, find, sources};
 use paths::Places;
-pub(super) use verdict::verdict;
 pub(crate) use verdict::{Hidden, Verdict};
+pub(super) use verdict::{allows, allows_command, verdict};
 
 /// Where the paths of a rule begin.
 #[derive(Clone, Debug)]
@@ -42,7 +43,8 @@ pub(crate) enum Deed<'a> {
         named: Vec<PathBuf>,
     },
     Url(&'a str),
-    Search,
+    /// A search on the web for this.
+    Search(&'a str),
     /// A call to the server of an app, or another request to it.
     App {
         server: &'a str,
@@ -292,7 +294,7 @@ fn names<'a>(deed: &Deed<'a>) -> Vec<&'a str> {
             tool => vec![tool],
         },
         Deed::Url(_) => vec!["WebFetch"],
-        Deed::Search => vec!["WebSearch"],
+        Deed::Search(_) => vec!["WebSearch"],
         Deed::App { .. } => vec![],
         Deed::Skill(_) => vec!["Skill"],
         Deed::Agents(_) => vec!["Agent", "Task"],
@@ -300,18 +302,21 @@ fn names<'a>(deed: &Deed<'a>) -> Vec<&'a str> {
     }
 }
 
+/// The name of an app or of its tool, as it stands in rules.
+fn clean(name: &str) -> String {
+    let kept = |c: char| match c {
+        '_' | '-' => c,
+        c if c.is_ascii_alphanumeric() => c,
+        _ => '_',
+    };
+    name.chars().map(kept).collect()
+}
+
 /// Whether the name of a tool in a rule is that of an app, or of one of its tools.
 fn app(rule: &str, server: &str, tool: Option<&str>, allows: bool) -> bool {
-    let clean = |name: &str| {
-        let kept = |c: char| {
-            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        };
-        let name: String = name.chars().map(kept).collect();
-        if allows { name } else { name.to_lowercase() }
+    let clean = |name: &str| match allows {
+        true => clean(name),
+        false => clean(name).to_lowercase(),
     };
     let rule = if allows { rule.to_owned() } else { rule.to_lowercase() };
     let server = format!("mcp__{}", clean(server));
@@ -367,7 +372,8 @@ fn host(url: &str) -> Option<String> {
     Some(url.host_str()?.trim_end_matches('.').to_lowercase())
 }
 
-/// The files that a command names, or those of them that it may change.
+/// The files that a command names, or those of them that it may change. A bare word that stands for no file is not
+/// one that it reads: `status` in `git status`.
 fn in_command(command: &str, folder: &Path, home: &Path, changed: bool) -> Vec<PathBuf> {
     let parts = text::parts(command);
     let folders = text::folders(&parts, folder, home);
@@ -381,8 +387,12 @@ fn in_command(command: &str, folder: &Path, home: &Path, changed: bool) -> Vec<P
             names.extend(part.names());
         }
         for name in names.into_iter().flat_map(paths::braces) {
+            let looks_so = changed || name.contains(['/', '.', '~', '$', '*', '?', '[']);
             for folder in &folders {
                 let path = text::at(folder, &name, home);
+                if !looks_so && path.symlink_metadata().is_err() {
+                    continue;
+                }
                 if name.contains(['*', '?', '[']) {
                     found.extend(paths::meets(&path));
                 }
@@ -411,7 +421,7 @@ mod tests {
 
     const WORK: &str = "/home/me/work";
 
-    fn anchors() -> Anchors {
+    pub(super) fn anchors() -> Anchors {
         Anchors {
             work: vec![WORK.into()],
             source: WORK.into(),
@@ -423,7 +433,7 @@ mod tests {
         Rule::parse(text, effect, &anchors()).unwrap_or_else(|why| panic!("{text}: {why}"))
     }
 
-    fn runs(text: &str) -> Deed<'_> {
+    pub(super) fn runs(text: &str) -> Deed<'_> {
         Deed::Command {
             text,
             folder: Path::new(WORK),
@@ -431,7 +441,7 @@ mod tests {
         }
     }
 
-    fn files<'a>(tool: &'a str, named: &[&str]) -> Deed<'a> {
+    pub(super) fn files<'a>(tool: &'a str, named: &[&str]) -> Deed<'a> {
         Deed::Files {
             tool,
             writes: matches!(tool, "edit" | "write" | "patch" | "revert"),
@@ -439,14 +449,14 @@ mod tests {
         }
     }
 
-    fn app_of<'a>(server: &'a str, tool: &'a str) -> Deed<'a> {
+    pub(super) fn app_of<'a>(server: &'a str, tool: &'a str) -> Deed<'a> {
         Deed::App {
             server,
             tool: (!tool.is_empty()).then_some(tool),
         }
     }
 
-    fn agents(all: &[&[&str]]) -> Deed<'static> {
+    pub(super) fn agents(all: &[&[&str]]) -> Deed<'static> {
         Deed::Agents(
             all.iter()
                 .map(|names| names.iter().map(|name| name.to_string()).collect())
@@ -506,7 +516,8 @@ mod tests {
                 false,
             ),
             ("Read(.env)", runs("echo .env >> .gitignore"), false, false, false),
-            ("Read(/a/b)", runs("cd a && cat b"), true, true, false),
+            ("Read(/a/b.txt)", runs("cd a && cat b.txt"), true, true, false),
+            ("Read(**)", runs("git status"), false, false, false),
             ("Read(~/.ssh/**)", runs("cat ~/.ssh/id"), true, true, false),
             ("Edit(src/**)", files("edit", &["src/a"]), true, true, true),
             ("Edit(src/**)", files("patch", &["src/a", "b"]), true, true, false),
@@ -572,7 +583,7 @@ mod tests {
                 ("Edit", files("revert", &["a"])),
                 ("Edit Write", files("write", &["a"])),
                 ("WebFetch", Deed::Url("https://a.test")),
-                ("WebSearch", Deed::Search),
+                ("WebSearch", Deed::Search("news")),
                 ("Skill", Deed::Skill("pdf")),
                 ("Agent Task", agents(&[&["lead"]])),
                 ("", Deed::Other("todo")),
@@ -590,7 +601,7 @@ mod tests {
         for (_, deed) in all() {
             assert!(rule("*", Effect::Deny).covers(&deed));
         }
-        assert!(rule("Web*", Effect::Ask).covers(&Deed::Search));
+        assert!(rule("Web*", Effect::Ask).covers(&Deed::Search("news")));
         let notebooks = rule("NotebookEdit", Effect::Deny);
         assert!(notebooks.covers(&files("write", &["a.ipynb"])) && !notebooks.covers(&files("write", &["a.py"])));
         // in the folder of work, where the name alone is everywhere

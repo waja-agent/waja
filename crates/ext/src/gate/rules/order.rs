@@ -1,0 +1,290 @@
+//! Rules of which the last match wins: `{"action": "shell", "resource": "git *", "effect": "ask"}`, as opencode has
+//! them. That holds within one file. What the file says then is weighed against the others.
+
+use std::path::{Path, PathBuf};
+
+use reqwest::Url;
+use waja_protocol::{ActionRule, PermissionEffect as Effect};
+
+use super::super::shell;
+use super::text::{like, pieces};
+use super::{Anchors, Deed, clean, host, in_command, paths};
+
+/// The rules of one file, in their order.
+#[derive(Clone, Debug)]
+pub(crate) struct Ordered {
+    rules: Vec<ActionRule>,
+    at: Anchors,
+    /// Whether commands are left to `gate::shell`, which holds to those of the app.
+    without_shell: bool,
+}
+
+/// What a rule is compared with: its action, and any of the texts that tell what it is about.
+struct Thing<'a> {
+    action: &'a str,
+    texts: Vec<String>,
+}
+
+impl Ordered {
+    pub fn new(rules: Vec<ActionRule>, at: &Anchors, without_shell: bool) -> Ordered {
+        Ordered {
+            rules,
+            at: at.clone(),
+            without_shell,
+        }
+    }
+
+    /// Whether one of them asks or denies.
+    pub fn is_strict(&self) -> bool {
+        self.rules.iter().any(|rule| rule.effect != Effect::Allow)
+    }
+
+    /// What it says to a call and which rule that is: the strictest of what it says to its parts. `Allow` only
+    /// when each part is allowed, and never for a command, see [`Ordered::allows_command`].
+    pub fn says(&self, deed: &Deed) -> Option<(Effect, &ActionRule)> {
+        let one = |action: &str, text: String| {
+            vec![self.last(&Thing {
+                action,
+                texts: vec![text],
+            })]
+        };
+        let found: Vec<Option<&ActionRule>> = match deed {
+            Deed::Command { text, folder, home } => {
+                let shell = pieces(text).into_iter().filter(|_| !self.without_shell);
+                let mut found: Vec<_> = shell.map(|piece| self.of_command(&piece)).collect();
+                // a rule for everything has had its say on the command
+                for (action, changed) in [("read", false), ("edit", true)] {
+                    if self.rules.iter().any(|rule| about_files_alone(rule, action)) {
+                        let files = in_command(text, folder, home, changed);
+                        found.extend(files.iter().map(|file| self.of_file(file, action, true)));
+                    }
+                }
+                found.retain(|rule| rule.is_some_and(|rule| rule.effect != Effect::Allow));
+                found
+            }
+            Deed::Files { writes, named, .. } => {
+                let action = if *writes { "edit" } else { "read" };
+                named.iter().map(|file| self.of_file(file, action, false)).collect()
+            }
+            Deed::Url(url) => {
+                let whole = Url::parse(url).map_or_else(|_| (*url).to_owned(), String::from);
+                vec![self.last(&Thing {
+                    action: "webfetch",
+                    texts: std::iter::once(whole).chain(host(url)).collect(),
+                })]
+            }
+            Deed::Search(query) => one("websearch", (*query).to_owned()),
+            Deed::App { server, tool } => {
+                let tool = tool.unwrap_or_default();
+                one(&format!("{}_{}", clean(server), clean(tool)), tool.to_owned())
+            }
+            Deed::Skill(name) => one("skill", (*name).to_owned()),
+            Deed::Agents(agents) => {
+                let each = agents.iter().map(|names| {
+                    self.last(&Thing {
+                        action: "subagent",
+                        texts: names.clone(),
+                    })
+                });
+                each.collect()
+            }
+            Deed::Other(tool) => one(tool, String::new()),
+        };
+        for effect in [Effect::Deny, Effect::Ask] {
+            if let Some(rule) = found.iter().flatten().find(|rule| rule.effect == effect) {
+                return Some((effect, *rule));
+            }
+        }
+        let all = found.iter().all(Option::is_some);
+        found
+            .first()
+            .copied()
+            .flatten()
+            .filter(|_| all)
+            .map(|rule| (Effect::Allow, rule))
+    }
+
+    /// Whether one plain command is allowed.
+    pub fn allows_command(&self, command: &str) -> bool {
+        !self.without_shell
+            && self
+                .of_command(command)
+                .is_some_and(|rule| rule.effect == Effect::Allow)
+    }
+
+    fn of_command(&self, command: &str) -> Option<&ActionRule> {
+        let about = |rule: &&ActionRule| like(&rule.action, "shell", true) && shell::matches(&rule.resource, command);
+        self.rules.iter().rev().find(about)
+    }
+
+    /// What it says to a file, by its name and by where it leads: the stricter of both, and nothing where only one
+    /// of them is allowed. `alone` leaves out the rules for commands too.
+    pub fn of_file(&self, file: &Path, action: &str, alone: bool) -> Option<&ActionRule> {
+        let last = |path: &Path| {
+            let texts = self.names(path);
+            let about = |rule: &&ActionRule| {
+                (!alone || about_files_alone(rule, action)) && like(&rule.action, action, true) && fits(rule, &texts)
+            };
+            self.rules.iter().rev().find(about)
+        };
+        let named = last(&paths::straight(file));
+        let leads = shell::resolve(file).map_or(named, |real| last(&real));
+        let strict = |rule: &Option<&ActionRule>| rule.is_some_and(|rule| rule.effect != Effect::Allow);
+        match (named, leads) {
+            (named, leads) if strict(&named) && strict(&leads) => {
+                let denied = [named, leads]
+                    .into_iter()
+                    .flatten()
+                    .find(|rule| rule.effect == Effect::Deny);
+                denied.or(named)
+            }
+            (named, _) if strict(&named) => named,
+            (_, leads) if strict(&leads) => leads,
+            (Some(named), Some(_)) => Some(named),
+            _ => None,
+        }
+    }
+
+    /// A path as a rule may write it: from the folder of work, from the home of the user, and whole.
+    fn names(&self, path: &Path) -> Vec<String> {
+        let mut names = vec![path.to_string_lossy().into_owned()];
+        let real = |folder: &PathBuf| [Some(folder.clone()), shell::resolve(folder)];
+        for folder in self.at.work.iter().flat_map(real).flatten() {
+            names.extend(
+                path.strip_prefix(folder)
+                    .ok()
+                    .map(|below| below.to_string_lossy().into_owned()),
+            );
+        }
+        for home in real(&self.at.home).into_iter().flatten() {
+            names.extend(
+                path.strip_prefix(home)
+                    .ok()
+                    .map(|below| format!("~/{}", below.display())),
+            );
+        }
+        names
+    }
+
+    fn last(&self, thing: &Thing) -> Option<&ActionRule> {
+        let about = |rule: &&ActionRule| alike(rule, &rule.action, thing.action) && fits(rule, &thing.texts);
+        self.rules.iter().rev().find(about)
+    }
+}
+
+/// Whether a rule is about files and not about commands too, as one for `*` is.
+fn about_files_alone(rule: &ActionRule, action: &str) -> bool {
+    like(&rule.action, action, true) && !like(&rule.action, "shell", true)
+}
+
+fn fits(rule: &ActionRule, texts: &[String]) -> bool {
+    let resource = rule.resource.strip_prefix("./").unwrap_or(&rule.resource);
+    texts.iter().any(|text| alike(rule, resource, text))
+}
+
+/// What asks or denies takes the letters for the same, as the disk of a Mac does.
+fn alike(rule: &ActionRule, pattern: &str, text: &str) -> bool {
+    match rule.effect {
+        Effect::Allow => like(pattern, text, true),
+        _ => like(&pattern.to_lowercase(), &text.to_lowercase(), true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{agents, anchors, app_of, files, runs};
+    use super::*;
+
+    fn ordered(rules: &[(&str, &str, Effect)], without_shell: bool) -> Ordered {
+        let rules = rules.iter().map(|(action, resource, effect)| ActionRule {
+            action: action.to_string(),
+            resource: resource.to_string(),
+            effect: *effect,
+        });
+        Ordered::new(rules.collect(), &anchors(), without_shell)
+    }
+
+    use Effect::{Allow, Ask, Deny};
+
+    #[test]
+    fn the_last_match_wins_for_each_part() {
+        let git = ordered(
+            &[
+                ("shell", "git *", Ask),
+                ("shell", "git status *", Allow),
+                ("shell", "git push *", Deny),
+            ],
+            false,
+        );
+        for (command, says) in [
+            ("git commit", Some(Ask)),
+            ("git status --short", None),
+            ("git status; git commit", Some(Ask)),
+            ("git status; git commit; $(git push)", Some(Deny)),
+            ("ls", None),
+        ] {
+            assert_eq!(git.says(&runs(command)).map(|(effect, _)| effect), says, "{command}");
+        }
+        assert!(git.allows_command("git status") && !git.allows_command("git commit") && !git.allows_command("ls"));
+        // those of the app are held to elsewhere
+        let app = ordered(&[("shell", "git *", Deny)], true);
+        assert!(app.says(&runs("git push")).is_none() && !app.allows_command("git status"));
+    }
+
+    #[test]
+    fn each_action_is_about_its_tools() {
+        for (action, resource, deed, does) in [
+            ("read", "*.env", files("read", &["a/x.env"]), true),
+            ("read", "*.env", files("grep", &["A/X.ENV"]), true),
+            ("read", "*.env", files("write", &["x.env"]), false),
+            ("read", "./src/*", files("read", &["src/deep/a"]), true),
+            ("read", "~/notes/*", files("read", &["../notes/a"]), true),
+            ("read", "*.env", runs("cat x.env"), true),
+            ("*", "*.env", runs("cat x.env"), true),
+            ("edit", "src/*", files("patch", &["b", "src/a"]), true),
+            ("edit", "src/*", runs("rm src/a"), true),
+            ("edit", "src/*", runs("cat src/a"), false),
+            ("webfetch", "example.com", Deed::Url("https://example.com/a"), true),
+            (
+                "webfetch",
+                "https://example.com/*",
+                Deed::Url("https://example.com/a"),
+                true,
+            ),
+            (
+                "webfetch",
+                "https://example.com/*",
+                Deed::Url("https://example.com.evil.test/a"),
+                false,
+            ),
+            ("websearch", "*secret*", Deed::Search("a secret b"), true),
+            ("skill", "pdf*", Deed::Skill("pdf-tools"), true),
+            ("subagent", "lead", agents(&[&["x1", "coder"], &["x2", "lead"]]), true),
+            ("notion_search", "*", app_of("notion", "search"), true),
+            ("notion_*", "*", app_of("Notion", ""), true),
+            ("notion_*", "*", app_of("my.notion", "search"), false),
+            ("my_notion_*", "*", app_of("my.notion", "search"), true),
+            ("*", "*", Deed::Other("todo"), true),
+            ("shell", "*", Deed::Other("todo"), false),
+        ] {
+            let rules = ordered(&[(action, resource, Deny)], false);
+            assert_eq!(rules.says(&deed).is_some(), does, "{action} {resource}");
+        }
+    }
+
+    #[test]
+    fn what_is_allowed_is_allowed_as_a_whole() {
+        let rules = ordered(&[("read", "*", Deny), ("read", "src/*", Allow)], false);
+        let says = |named: &[&str]| rules.says(&files("read", named)).map(|(effect, _)| effect);
+        assert_eq!(says(&["src/a"]), Some(Allow));
+        assert_eq!(says(&["SRC/a"]), Some(Deny), "it may be another folder");
+        assert_eq!(says(&["src/a", "b"]), Some(Deny));
+        assert_eq!(says(&["src/../b"]), Some(Deny));
+        let some = ordered(&[("edit", "src/*", Allow)], false);
+        assert!(some.says(&files("edit", &["src/a", "b"])).is_none());
+        // all but git: the words of a command are not taken for files by a rule for everything
+        let git = ordered(&[("*", "*", Deny), ("shell", "git *", Allow)], false);
+        assert!(git.says(&runs("git log src/a.txt")).is_none());
+        assert!(git.says(&runs("git log && ls")).is_some());
+    }
+}

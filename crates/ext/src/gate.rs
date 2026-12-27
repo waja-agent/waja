@@ -697,7 +697,8 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
     let check = match &permissions {
         Some(p) if tool == "terminal" => {
             let command = string(args, "command");
-            shell::inspect(p, &app.cwd(), &cwd, &command, steers, skill.then_some(&own))
+            let grants = rules::allows_command(app, &cwd);
+            shell::inspect(p, &app.cwd(), &cwd, &command, steers, skill.then_some(&own), &grants)
         }
         None if steers => shell::Check::Ask(Reason::Critical),
         _ => shell::Check::Normal,
@@ -884,6 +885,17 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
         }
     };
     if permissions.is_none() && state.allowed.get() && !matches!(reason, Reason::Secret | Reason::Critical) {
+        return Ok(false);
+    }
+    // a rule of the user answers for a plain change, and for a place outside the project
+    if ruled.is_none()
+        && matches!(reason, Reason::Change | Reason::External)
+        && permissions
+            .as_ref()
+            .is_some_and(|p| p.mode != PermissionMode::Plan && !p.always_ask)
+        && rules::allows(app, tool, args, call.foreign)?
+    {
+        let_through();
         return Ok(false);
     }
     let review =

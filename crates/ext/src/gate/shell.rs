@@ -1,6 +1,6 @@
 //! Inspect each shell operation before the read fast path or a model decision.
 //! This is a conservative check of visible commands, not process isolation.
-use super::{Permissions, Reason, Word, commands, modes::local_edit, own, rules::text::like, secret};
+use super::{Permissions, Reason, Word, commands, known_read, modes::local_edit, own, rules::text::like, secret};
 use std::path::{Component, Path, PathBuf};
 use waja_protocol::{ActionRule, PermissionEffect as Effect};
 
@@ -16,7 +16,7 @@ pub(super) enum Check {
 }
 
 /// Whether the resource of a rule stands for a command. A blank and `*` at its end stand for nothing too.
-fn matches(resource: &str, command: &str) -> bool {
+pub(super) fn matches(resource: &str, command: &str) -> bool {
     glob(resource, command) || resource.strip_suffix(" *").is_some_and(|prefix| glob(prefix, command))
 }
 
@@ -219,7 +219,8 @@ fn dynamic(name: &str, args: &[Word]) -> bool {
 /// What the text of a command says to the policy. `steers` tells that it, or what is typed beside it, works
 /// on what is Waja's own, see [`own::Own::steers`]: the user decides about that alone, unless a rule denies it.
 /// `skill` is given for a command that works on a skill, see [`own::Own::runs_skill`]: what it names of the home
-/// lies outside the project and is nothing more than that.
+/// lies outside the project and is nothing more than that. `grants` tells which plain commands the rules in files
+/// allow, while the shell is in the project.
 pub(super) fn inspect(
     p: &Permissions,
     root: &Path,
@@ -227,8 +228,9 @@ pub(super) fn inspect(
     command: &str,
     steers: bool,
     skill: Option<&own::Own>,
+    grants: &dyn Fn(&str) -> bool,
 ) -> Check {
-    match operations(p, root, cwd, command, skill) {
+    match operations(p, root, cwd, command, skill, grants) {
         Check::Deny => Check::Deny,
         Check::Require(_) if steers => Check::Require(Reason::Critical),
         _ if steers => Check::Ask(Reason::Critical),
@@ -236,7 +238,14 @@ pub(super) fn inspect(
     }
 }
 
-fn operations(p: &Permissions, root: &Path, cwd: &Path, command: &str, skill: Option<&own::Own>) -> Check {
+fn operations(
+    p: &Permissions,
+    root: &Path,
+    cwd: &Path,
+    command: &str,
+    skill: Option<&own::Own>,
+    grants: &dyn Fn(&str) -> bool,
+) -> Check {
     let path_check = |roots: &[PathBuf], cwd: &Path, arg: &str| {
         let ours = skill.is_some_and(|own| own.reached(cwd, Path::new(arg)));
         if ours {
@@ -272,6 +281,8 @@ fn operations(p: &Permissions, root: &Path, cwd: &Path, command: &str, skill: Op
         return opaque(p, command, required);
     }
     let mut granted = true;
+    // the same by the rules in files: each part but for known reads, and each without exception
+    let (mut filed, mut each, mut any) = (review.is_none(), true, false);
     let mut seen = false;
     for part in &parts {
         let Some((program, args)) = part.words.split_first() else {
@@ -303,10 +314,15 @@ fn operations(p: &Permissions, root: &Path, cwd: &Path, command: &str, skill: Op
         {
             return opaque(p, command, required);
         }
-        granted &= effect == Some(Effect::Allow)
-            && !part.words.iter().any(|w| {
-                w.text.contains(char::is_whitespace) || w.text.is_empty() || w.bare().contains(['*', '?', '['])
-            });
+        let plain = !part
+            .words
+            .iter()
+            .any(|w| w.text.contains(char::is_whitespace) || w.text.is_empty() || w.bare().contains(['*', '?', '[']));
+        granted &= effect == Some(Effect::Allow) && plain;
+        let covered = plain && grants(&resource);
+        each &= covered;
+        any |= covered;
+        filed &= covered || known_read(&part.words);
         if critical(&name, args) || (name == "git" && args.iter().any(|a| a.text.starts_with("--config-env="))) {
             review = Some(Reason::Critical);
         }
@@ -349,6 +365,8 @@ fn operations(p: &Permissions, root: &Path, cwd: &Path, command: &str, skill: Op
     }
     if required {
         Check::Require(review.unwrap_or(Reason::Review))
+    } else if any && filed && (review.is_none() || review == Some(Reason::External) && each) {
+        Check::Allow
     } else if let Some(reason) = review {
         Check::Ask(reason)
     } else if seen && granted {

@@ -224,7 +224,7 @@ async fn evaluate(
             && !q.cwd.as_os_str().is_empty()
         {
             let rule = format!("Bash({command})");
-            if q.cwd == app.cwd() && p.allow.contains(&rule)
+            if q.cwd.starts_with(app.cwd()) && p.allow.contains(&rule)
                 || p.mode == Mode::AcceptEdits && local_edit(&command, &q.cwd, &app.cwd(), p)
             {
                 return Ok(Allow::Once);

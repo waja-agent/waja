@@ -213,10 +213,13 @@ Rules:
 - The exact `allow` of the app holds as before in the folder of work, and now in the folders below it too.
 - A level `ask` of the Marketplace is not loosened.
 - `rules` of a file with another action than `shell` are translated into the same `Deed`s: `read`, `edit`, `webfetch`, `websearch`, `skill`, `subagent`, `<server>_<tool>`, `*`.
+- A command is allowed by the files only while the shell is in the folder of work or below it. One that reaches outside needs an `allow` for each part, known reads too.
+- The `rules` for commands that the app sends stay with `shell::inspect`; those for other actions are translated like those of a file.
+- `rules` for `read` and `edit` are also about the files that a command names, but for a rule with the action `*`, which has its say on the command.
 - `rules` of a project that is not trusted: the last match is found among all of them, and if it allows, the file has no say.
 
-- [ ] Tests: `Bash(npm run *)` with `npm run a`, `npm run a && git status`, `npm run a && rm b`, `npm run a > .git/config`, `npm run $X`; `Read(~/notes/**)` in Manual, and a link in there to `.ssh`; `allow: ["Edit"]` does not reach `.git/config`, `.env` or Waja's home; the example of `rules` in `README.md`, in one file and spread over two; `deny` of the user against `allow` of a trusted project, both ways of writing.
-- [ ] Run them, see them fail, implement, gate, commit "Let allow rules answer for plain changes"
+- [x] Tests: `Bash(npm run *)` with `npm run a`, `npm run a && git status`, `npm run a && rm b`, `npm run a > .git/config`, `npm run $X`; `Read(~/notes/**)` in Manual, and a link in there to `.ssh`; `allow: ["Edit"]` does not reach `.git/config`, `.env` or Waja's home; the example of `rules` in `README.md`, in one file and spread over two; `deny` of the user against `allow` of a trusted project, both ways of writing.
+- [x] Run them, see them fail, implement, gate, commit "Let allow rules answer for plain changes"
 
 ### Task 7: Workers and what outlives a turn
 

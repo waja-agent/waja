@@ -386,6 +386,8 @@ fn with_box() -> T {
     let servers = json!({"mcp": {"servers": {"box": {"url": "https://box.test/mcp"}}}});
     let t = start(vec![], servers, Some(answering));
     t.app.set_env("PATH", Some("/usr/bin:/bin"));
+    let home = t.app.user_home().display().to_string();
+    t.app.set_env("HOME", Some(&home));
     put(&t.app.cwd().join("a.txt"), "x\n");
     t
 }
@@ -633,4 +635,285 @@ fn a_search_passes_over_what_may_not_be_read() {
     assert_eq!(foreign("grep", json!({"pattern": "x", "include": "*.md"})), None);
     let refused = foreign("grep", json!({"pattern": "x", "path": "closed"})).unwrap();
     assert!(refused.starts_with("Refused by the rule Read(closed/**)"), "{refused}");
+}
+
+// What a rule allows.
+
+/// Whether these commands run without a question in this mode, by what the user allows in the config of Waja.
+#[track_caller]
+fn commands_with(permissions: Value, mode: PermissionMode, commands: &[(&str, bool)]) {
+    let t = with_box();
+    fs::create_dir_all(t.app.user_home().join("notes")).unwrap();
+    put(&t.app.cwd().join("sub/b.txt"), "b");
+    host(
+        &t,
+        &Some(Permissions {
+            mode,
+            ..Default::default()
+        }),
+    );
+    own(&t, permissions);
+    next_message(&t);
+    for (command, runs) in commands {
+        let (refused, asked) = becomes(&t, "terminal", json!({"command": command}));
+        assert_eq!(refused.is_none(), *runs, "{command}: {refused:?}");
+        assert!(asked.is_empty() || !runs, "{command}");
+    }
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn a_command_is_allowed_when_each_part_of_it_is() {
+    let allow = json!({"allow": ["Bash(npm run *)", "Bash(touch *)"]});
+    commands_with(
+        allow.clone(),
+        PermissionMode::Manual,
+        &[
+            ("npm run a", true),
+            ("npm run a && git status", true),
+            ("cd sub && npm run a", true),
+            ("cd ..", true),
+            ("npm install", false),
+            ("npm run a && rm b", false),
+            ("npm run a > .git/config", false),
+            ("npm run $X", false),
+            ("npm run a &", false),
+            ("sudo npm run a", false),
+            // outside the project each part has to be meant
+            ("touch ~/notes/a", true),
+            ("touch ~/notes/a && cat ~/notes/a", false),
+            ("touch ~/.zshrc", false),
+            ("touch .env", false),
+        ],
+    );
+    commands_with(
+        allow.clone(),
+        PermissionMode::DontAsk,
+        &[("npm run a", true), ("npm install", false)],
+    );
+    commands_with(allow.clone(), PermissionMode::Plan, &[("npm run a", false)]);
+    commands_with(
+        json!({"allow": ["Bash"]}),
+        PermissionMode::Manual,
+        &[("make x", true), ("rm x", false)],
+    );
+
+    let t = with_box();
+    let policy = Permissions {
+        mode: PermissionMode::Manual,
+        always_ask: true,
+        ..Default::default()
+    };
+    host(&t, &Some(policy));
+    own(&t, allow);
+    next_message(&t);
+    assert_eq!(becomes(&t, "terminal", json!({"command": "npm run a"})).1.len(), 1);
+    host(&t, &hosts()[0].1);
+    let behind = json!({"command": "npm run a", "background": true});
+    assert_eq!(becomes(&t, "terminal", behind).1.len(), 1);
+    // in a folder outside, which somebody let the shell go to
+    answers(&t, &[Allow::Once]);
+    assert_eq!(becomes(&t, "terminal", json!({"command": "cd ../home"})).0, None);
+    assert_eq!(becomes(&t, "terminal", json!({"command": "npm run a"})).1.len(), 1);
+}
+
+#[test]
+fn an_exact_rule_of_the_app_holds_below_the_project_too() {
+    let t = with_box();
+    fs::create_dir(t.app.cwd().join("sub")).unwrap();
+    let policy = Permissions {
+        mode: PermissionMode::Manual,
+        allow: vec![
+            "Bash(touch \"a b\")".into(),
+            "Bash(touch 'x y')".into(),
+            "Bash(touch x y)".into(),
+        ],
+        ..Default::default()
+    };
+    host(&t, &Some(policy));
+    let runs = |command: &str| becomes(&t, "terminal", json!({"command": command})).0.is_none();
+    assert!(runs("touch \"a b\"") && runs("cd sub") && runs("touch \"a b\"") && runs("touch x y"));
+    assert!(!runs("touch z"));
+    assert!(t.app.cwd().join("sub/a b").exists());
+}
+
+#[test]
+fn files_are_allowed_by_name_and_by_where_they_lead() {
+    let t = with_box();
+    let home = t.app.user_home().to_path_buf();
+    for name in ["notes/a.txt", ".ssh/config", "other.txt"] {
+        put(&home.join(name), "x\n");
+    }
+    symlink(home.join(".ssh"), home.join("notes/keys")).unwrap();
+    symlink(home.join("other.txt"), home.join("notes/away.txt")).unwrap();
+    host(&t, &hosts()[0].1);
+    own(
+        &t,
+        json!({"allow": ["Read(~/notes/**)", "Edit(src/**)", "Edit(/b.txt)"]}),
+    );
+    next_message(&t);
+    let becomes = |tool: &str, args: Value| {
+        let (refused, asked) = becomes(&t, tool, args);
+        assert_eq!(refused.is_some(), !asked.is_empty());
+        asked.is_empty()
+    };
+    let read = |path: &str| becomes("read", json!({"path": path}));
+    assert!(read("~/notes/a.txt"));
+    assert!(!read("~/notes/keys/config") && !read("~/notes/away.txt") && !read("~/other.txt"));
+    let write = |path: &str| becomes("write", json!({"path": path, "content": "x"}));
+    assert!(write("src/new.rs") && !write("lib/src/new.rs") && !write("c.txt"));
+    let patch = |names: &[&str]| {
+        let files: String = names.iter().map(|name| format!("*** Add File: {name}\n+x\n")).collect();
+        becomes(
+            "patch",
+            json!({"patch": format!("*** Begin Patch\n{files}*** End Patch")}),
+        )
+    };
+    assert!(patch(&["src/p.rs", "b.txt"]), "each by a rule of its own");
+    assert!(!patch(&["src/q.rs", "c.txt"]));
+}
+
+#[test]
+fn no_rule_allows_keys_the_repository_or_what_is_wajas() {
+    let t = with_box();
+    for name in [".git/config", ".env", "src/a.rs"] {
+        put(&t.app.cwd().join(name), "x\n");
+    }
+    host(&t, &hosts()[0].1);
+    own(
+        &t,
+        json!({"allow": ["Edit", "Write", "Read", "Bash", "mcp__box", "Agent"]}),
+    );
+    next_message(&t);
+    let foreign = |tool: &str, path: String| {
+        let before = questions(&t).len();
+        let args = json!({"path": path, "old_text": "x", "new_text": "y", "content": "y"});
+        let refused = run(gate::foreign(&t.app, None, tool, object(args))).unwrap();
+        (refused, questions(&t).len() - before)
+    };
+    assert_eq!(foreign("edit", "src/a.rs".into()), (None, 0));
+    for path in [".git/config", ".env"] {
+        assert_eq!(foreign("edit", path.into()).1, 1, "{path}");
+    }
+    assert_eq!(foreign("read", ".env".into()).1, 1);
+    let config = t.app.home().join("config.json").display().to_string();
+    assert!(foreign("edit", config).0.unwrap().contains("a file of Waja itself"));
+    // what the user has set in the Marketplace stands
+    let call = json!({"server": "box", "method": "tools/call", "name": "drop", "arguments": {}});
+    assert_eq!(becomes(&t, "mcp", call).1.len(), 1);
+    assert_eq!(
+        becomes(&t, "delegate", json!({"agent": "coder", "task": "x"})).1.len(),
+        0
+    );
+}
+
+#[test]
+fn the_last_match_wins_within_one_file_alone() {
+    let rule = |resource: &str, effect: &str| json!({"action": "shell", "resource": resource, "effect": effect});
+    let (ask, allow, deny) = (
+        rule("git *", "ask"),
+        rule("git tag *", "allow"),
+        rule("git push *", "deny"),
+    );
+    let says = |t: &T, command: &str| {
+        let (refused, asked) = becomes(t, "terminal", json!({"command": command}));
+        (refused.is_none(), asked.len())
+    };
+    let t = with_box();
+    host(&t, &hosts()[0].1);
+    own(&t, json!({"rules": [ask, allow, deny]}));
+    next_message(&t);
+    assert_eq!(says(&t, "git tag v1"), (true, 0));
+    assert_eq!(says(&t, "git commit"), (false, 1));
+    assert_eq!(says(&t, "git push"), (false, 0));
+    // spread over two files, the stricter one counts
+    own(&t, json!({"rules": [ask, deny]}));
+    let near = paths::personal(&t.app, Some(&t.app.cwd())).join("config.json");
+    with(&near, json!({"rules": [allow]}));
+    next_message(&t);
+    assert_eq!(says(&t, "git tag v1"), (false, 1));
+    assert_eq!(says(&t, "git push"), (false, 0));
+    // one that nobody can read may have taken something out of what another allows
+    own(
+        &t,
+        json!({"rules": [allow, {"action": "bash", "resource": "*", "effect": "deny"}]}),
+    );
+    fs::remove_file(near).unwrap();
+    next_message(&t);
+    assert_eq!(says(&t, "git tag v1"), (false, 1));
+}
+
+#[test]
+fn a_project_allows_nothing_that_the_user_denies() {
+    for denied in [
+        json!({"deny": ["Bash(touch *)"]}),
+        json!({"rules": [{"action": "shell", "resource": "touch *", "effect": "deny"}]}),
+    ] {
+        for allowed in [
+            json!({"allow": ["Bash(touch *)"]}),
+            json!({"rules": [{"action": "shell", "resource": "touch *", "effect": "allow"}]}),
+        ] {
+            let t = with_box();
+            host(&t, &hosts()[0].1);
+            with(&t.app.cwd().join(".waja/config.json"), allowed);
+            next_message(&t);
+            let touch = || becomes(&t, "terminal", json!({"command": "touch made"}));
+            assert_eq!(touch().1.len(), 1, "it is not trusted");
+            paths::set_trust(&t.app, &t.app.cwd(), true).unwrap();
+            next_message(&t);
+            assert_eq!((touch().0, touch().1.len()), (None, 0));
+            own(&t, denied.clone());
+            next_message(&t);
+            assert!(touch().0.unwrap().contains("in ~/.waja/config.json"));
+        }
+    }
+}
+
+#[test]
+fn ordered_rules_are_about_every_tool() {
+    let t = with_box();
+    put(&t.app.cwd().join("src/a.txt"), "needle\n");
+    host(&t, &hosts()[4].1);
+    let rule =
+        |action: &str, resource: &str, effect: &str| json!({"action": action, "resource": resource, "effect": effect});
+    own(
+        &t,
+        json!({"rules": [
+            rule("read", "*", "deny"), rule("read", "src*", "allow"), rule("webfetch", "*", "deny"),
+            rule("box_*", "*", "deny"), rule("subagent", "coder", "deny"), rule("skill", "*", "deny"),
+            rule("edit", "*.lock", "ask"),
+        ]}),
+    );
+    next_message(&t);
+    let refused = |tool: &str, args: Value| becomes(&t, tool, args).0;
+    assert_eq!(refused("read", json!({"path": "src/a.txt"})), None);
+    for (tool, args, rule) in [
+        ("read", json!({"path": "a.txt"}), "read *"),
+        ("terminal", json!({"command": "cat a.txt"}), "read *"),
+        ("fetch", json!({"url": "https://a.test"}), "webfetch *"),
+        (
+            "mcp",
+            json!({"server": "box", "method": "tools/call", "name": "drop"}),
+            "box_* *",
+        ),
+        ("delegate", json!({"agent": "coder", "task": "x"}), "subagent coder"),
+        ("skill", json!({"name": "pdf"}), "skill *"),
+    ] {
+        let refused = refused(tool, args).unwrap_or_else(|| panic!("{tool} runs"));
+        assert!(
+            refused.starts_with(&format!("Refused by the rule {rule} in ")),
+            "{tool}: {refused}"
+        );
+    }
+    assert_eq!(
+        becomes(&t, "write", json!({"path": "x.lock", "content": ""})).1.len(),
+        1
+    );
+    let found = run(tools::invoke(
+        &t.app,
+        "grep",
+        object(json!({"pattern": "needle", "path": "src"})),
+    ))
+    .unwrap();
+    assert!(found.text.starts_with("src/a.txt:1:needle"), "{}", found.text);
 }

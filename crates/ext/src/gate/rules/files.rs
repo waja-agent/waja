@@ -13,6 +13,7 @@ use waja_core::{App, config, paths};
 use waja_protocol::{ActionRule, PermissionEffect as Effect, Permissions};
 
 use super::super::State;
+use super::order::Ordered;
 use super::paths::Places;
 use super::{Anchors, Rule, What};
 
@@ -61,7 +62,7 @@ pub struct Source {
     pub broken: Option<String>,
     pub(crate) parsed: Vec<Rule>,
     /// Those of which the last match wins.
-    pub(crate) ordered: Vec<ActionRule>,
+    pub(crate) ordered: Option<Ordered>,
 }
 
 impl Source {
@@ -74,7 +75,7 @@ impl Source {
             skipped: Vec::new(),
             broken: None,
             parsed: Vec::new(),
-            ordered: Vec::new(),
+            ordered: None,
         }
     }
 
@@ -98,6 +99,26 @@ impl Source {
             }
             Err(why) => self.skipped.push((text.to_owned(), why)),
         }
+    }
+
+    /// Takes rules of which the last match wins.
+    pub(crate) fn take_ordered(&mut self, rules: Vec<ActionRule>, at: &Anchors) {
+        if rules.is_empty() {
+            return;
+        }
+        let told = rules
+            .iter()
+            .map(|rule| (rule.effect, format!("{} {}", rule.action, rule.resource)));
+        self.rules.extend(told);
+        // those of the app for commands are held to in `gate::shell`
+        self.ordered = Some(Ordered::new(rules, at, self.kind == Kind::App));
+    }
+
+    /// Whether it asks or denies.
+    pub(crate) fn is_strict(&self) -> bool {
+        self.broken.is_some()
+            || self.parsed.iter().any(|rule| rule.effect != Effect::Allow)
+            || self.ordered.as_ref().is_some_and(Ordered::is_strict)
     }
 
     /// Takes the rules of the object `permissions` of a file.
@@ -131,9 +152,10 @@ impl Source {
             return;
         };
         let mut whole = true;
+        let mut known = Vec::new();
         for rule in rules {
             match ActionRule::read(rule) {
-                Some(rule) => self.ordered.push(rule),
+                Some(rule) => known.push(rule),
                 None => {
                     whole = false;
                     let word = |name: &str| rule[name].as_str().unwrap_or("?").to_owned();
@@ -144,8 +166,9 @@ impl Source {
         }
         if !whole {
             // it may have been the one that takes something out of what another allows
-            self.ordered.retain(|rule| rule.effect != Effect::Allow);
+            known.retain(|rule| rule.effect != Effect::Allow);
         }
+        self.take_ordered(known, at);
     }
 }
 
@@ -222,7 +245,7 @@ fn look(app: &App, system: &Path) -> Finder {
         ] {
             texts.iter().for_each(|text| sent.take(effect, text, &here));
         }
-        sent.ordered = policy.rules.clone();
+        sent.take_ordered(policy.rules.clone(), &here);
         finder.sources.push(sent);
     }
 
@@ -300,14 +323,7 @@ impl Finder {
             }
             Err(why) => source.broken = Some(why),
         }
-        let Source {
-            rules,
-            skipped,
-            broken,
-            ordered,
-            ..
-        } = &source;
-        if !(rules.is_empty() && skipped.is_empty() && broken.is_none() && ordered.is_empty()) {
+        if !(source.rules.is_empty() && source.skipped.is_empty() && source.broken.is_none()) {
             self.sources.push(source);
         }
     }

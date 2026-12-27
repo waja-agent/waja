@@ -137,7 +137,7 @@ impl Places {
 }
 
 /// A path without `.` and `..`, by its words alone.
-fn straight(path: &Path) -> PathBuf {
+pub(super) fn straight(path: &Path) -> PathBuf {
     let mut straight = PathBuf::new();
     for step in path.components() {
         match step {
