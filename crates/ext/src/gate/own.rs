@@ -336,6 +336,11 @@ impl<'a> Own<'a> {
         path.is_some_and(|path| self.leads_to(&path))
     }
 
+    /// Whether the home lies in this folder, which has no links in its way.
+    pub fn lies_in(&self, folder: &Path) -> bool {
+        self.home.starts_with(folder)
+    }
+
     fn leads_to(&self, path: &Path) -> bool {
         real(path, TURNS).is_some_and(|path| self.holds(&path))
     }
@@ -369,6 +374,11 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 
 /// How many links to what is not there are followed one after another.
 const TURNS: usize = 8;
+
+/// Where a path leads, as [`real`] finds it.
+pub(super) fn leads(path: &Path) -> Option<PathBuf> {
+    real(path, TURNS)
+}
 
 /// Where a path leads, also by a link to what is not there yet. A folder that is not there may be made by
 /// then, so a `..` behind it leads back. `turns` is how many times it is looked at anew.

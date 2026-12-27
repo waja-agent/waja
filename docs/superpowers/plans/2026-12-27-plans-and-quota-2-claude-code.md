@@ -56,14 +56,14 @@
 
 ### Task 2: The gate for tools that another program runs
 
-**Files:** `crates/ext/src/gate/foreign.rs` (new), `crates/ext/src/gate.rs`, `crates/core/src/hooks.rs` (`Call::alone`), tests `crates/ext/tests/all/gate/foreign.rs` (new)
+**Files:** `crates/ext/src/gate/foreign.rs` (new), `crates/ext/src/gate.rs`, tests `crates/ext/tests/all/gate/foreign.rs` (new)
 
 **Interfaces, produces:** `gate::foreign(app, step: Option<Step>, tool: &str, args: Settings) -> Result<Option<String>>`. `None`: it may run just as it is. `Some(why)`: it may not. `tool` is `terminal`, `read`, `edit`, `write`, `grep` or `glob` with the arguments of Waja's own tools; anything else is refused.
 
 Rules:
 - `terminal` goes through `check` as Waja's own does, but nothing is put in the place of the command. If the arguments differ behind it all the same, it is refused.
 - `read`, `edit`, `write`: judged by where the path really leads. In the home of Waja: refused. In the project or a further folder: what holds keys → `Secret`, what steers a program → `Critical`, else a read runs and a change is `Change`. Elsewhere → `External`. The modes decide on from there.
-- `glob`: as a read of its folder. `grep`: also as a read of its folder; if a file that may hold keys lies there → `Secret`, if there is too much to look at (50 000 names) → `Review`. Not when `include` tells that only harmless names are met.
+- `glob`: as a read of its folder. `grep`: also as a read of its folder; if a file that may hold keys lies there → `Secret`, if there is too much to look at (20 000 names) → `Review`. Not when `include` tells that only harmless names are met.
 - An agent that only reads: `terminal`, `edit` and `write` are refused.
 - With the gate off (a terminal session without `approve`) all of it runs, as for Waja's own worker.
 

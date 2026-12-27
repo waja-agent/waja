@@ -11,6 +11,8 @@
 mod disk;
 pub(crate) use disk::hide_protected_totals;
 mod fallback;
+mod foreign;
+pub use foreign::foreign;
 mod modes;
 mod own;
 mod project_script;
@@ -371,7 +373,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     // behind all others, so the arguments are judged as the tool will get them
-    setup.before_async(&tools::INVOKE, 1000, |app, call| Box::pin(check(app, call)));
+    setup.before_async(&tools::INVOKE, 1000, |app, call| Box::pin(hook(app, call)));
     Ok(())
 }
 
@@ -540,8 +542,31 @@ fn detached(command: &str) -> bool {
             .any(|part| part == "&" || part.rsplit('/').next() == Some("nohup"))
 }
 
+/// A call that the gate judges.
+struct Case {
+    args: (String, Settings),
+    /// What the model gets in place of the tool.
+    result: Option<ToolResult>,
+    /// Whether another program does it, as it stands.
+    foreign: bool,
+}
+
+async fn hook(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -> Result<()> {
+    if call.result.is_some() || call.error.is_some() {
+        return Ok(()); // the tool does not run
+    }
+    let mut case = Case {
+        args: std::mem::take(&mut call.args),
+        result: None,
+        foreign: false,
+    };
+    let checked = check(app, &mut case).await;
+    (call.args, call.result) = (case.args, case.result);
+    checked
+}
+
 /// Asks for a call that has to be asked for, and answers in place of the tool when it is refused.
-async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -> Result<()> {
+async fn check(app: &App, call: &mut Case) -> Result<()> {
     // Only this gate can label a validated storage scan. Never accept the
     // internal flag from model arguments, even when approvals are disabled.
     if call.args.0 == "terminal" {
@@ -551,9 +576,6 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     let Some(approve) = state.approve.get() else {
         return Ok(());
     };
-    if call.result.is_some() || call.error.is_some() {
-        return Ok(()); // the tool does not run
-    }
     let (tool, args) = &call.args;
     if tool == status::NAME {
         // Only exact variable presence can be returned by this built-in.
@@ -573,9 +595,11 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         return Ok(());
     }
     let folder = match tool.as_str() {
-        "terminal" => terminal::folder(app, args),
+        "terminal" if !call.foreign => terminal::folder(app, args),
         _ => Some(app.cwd()),
     };
+    // these put a command of their own in the place of one, or tell of tools that only Waja's agents have
+    let automatic_tools = !call.foreign && automatic_tools(app);
     let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from));
     let permissions = state.permissions.borrow().clone();
     // a policy tells by itself that every call is asked for
@@ -608,7 +632,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     };
     let required = matches!(check, shell::Check::Require(_));
     if tool == "terminal"
-        && automatic_tools(app)
+        && automatic_tools
         && matches!(
             check,
             shell::Check::Normal | shell::Check::Ask(Reason::External | Reason::Review)
@@ -653,17 +677,29 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         .as_ref()
         .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
         && !required;
-    let native = tool != "terminal" && tools::native(app, tool)?;
-    if native {
+    let file = call.foreign && foreign::is_file_tool(tool);
+    let native = file || tool != "terminal" && tools::native(app, tool)?;
+    if native && !file {
         // the file tools do not work in the home of Waja, so nobody is asked for it
         tools::refuse_own(app, tool, args, |name| own.reached(&app.cwd(), name))?;
     }
-    let outside = match &permissions {
-        Some(_) if native => tools::outside(app, tool, args)?,
-        _ => Vec::new(),
+    let (outside, beyond) = match &permissions {
+        _ if file => {
+            let way = foreign::way(app, permissions.as_ref(), tool, args)?;
+            (way.leads, way.reason)
+        }
+        Some(p) if native => {
+            let outside = tools::outside(app, tool, args)?;
+            let beyond = shell::beyond(p, &outside);
+            (outside, beyond)
+        }
+        _ => (Vec::new(), None),
     };
-    let beyond = permissions.as_ref().and_then(|p| shell::beyond(p, &outside));
-    let let_through = || state.outside.borrow_mut().extend(outside.iter().cloned());
+    let let_through = || {
+        if !file {
+            state.outside.borrow_mut().extend(outside.iter().cloned());
+        }
+    };
     let assessment = if native {
         match tool.as_str() {
             // A Code Mode envelope has no authority. Its children are gated individually.
@@ -724,7 +760,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         // explicit rule, a dynamic command or an interactive/background job.
         (shell::Check::Normal, assessment @ (None | Some(Reason::Change)))
             if tool == "terminal"
-                && automatic_tools(app)
+                && automatic_tools
                 && !flag(args, "background")
                 && !flag(args, "reset")
                 && string(args, "input").is_empty()
@@ -791,7 +827,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     // on these hints or execute part of a pipeline. Hand the agent a narrower
     // alternative before a prompt can be created.
     if tool == "terminal"
-        && automatic_tools(app)
+        && automatic_tools
         && matches!(reason, Reason::Secret | Reason::External | Reason::Review)
         && string(args, "input").is_empty()
         && !flag(args, "reset")
@@ -803,7 +839,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         )));
         return Ok(());
     }
-    if reason == Reason::Review && automatic_tools(app) && detached(&string(args, "command")) {
+    if reason == Reason::Review && automatic_tools && detached(&string(args, "command")) {
         let mode = active_mode();
         call.result = Some(ToolResult::skipped(format!(
             "{mode} skipped an unsupported detached command. Nothing ran. {TERMINAL_SESSIONS} Continue only within the requested scope. If the site is outside the allowed folders, report the missing access."
@@ -857,7 +893,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         }
         Allow::No if automatic && !can_prompt(app) => {
             let why = match reason {
-                Reason::Secret if automatic_tools(app) => {
+                Reason::Secret if automatic_tools => {
                     "This could expose credentials or environment values. Use env_status with one exact variable name if only presence matters."
                 }
                 Reason::Secret => "This could expose credentials or environment values.",
@@ -871,7 +907,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             let blocked = matches!(reason, Reason::Critical | Reason::Secret | Reason::Input);
             let mode = active_mode();
             let verdict = if blocked { "blocked" } else { "skipped" };
-            let next = if automatic_tools(app) && tool == "terminal" && disk::requested(&string(args, "command")) {
+            let next = if automatic_tools && tool == "terminal" && disk::requested(&string(args, "command")) {
                 "For storage checks run df -h / or du -sh -- ~/* alone. Do not combine a disk check with other operations."
             } else {
                 "Use a permitted, narrower source or complete the independent parts of the task."
@@ -901,7 +937,7 @@ const UNATTENDED: &str = "This step requires permission or is restricted. Nothin
 /// through.
 async fn app_tool(
     app: &App,
-    call: &mut Call<'_, (String, Settings), ToolResult>,
+    call: &mut Case,
     wanted: AppCall,
     permissions: Option<&Permissions>,
     approve: Approve,
@@ -979,7 +1015,7 @@ fn pin(cwd: &std::path::Path) {
     }
 }
 
-fn refuse(call: &mut Call<'_, (String, Settings), ToolResult>) {
+fn refuse(call: &mut Case) {
     call.result = Some(ToolResult::blocked(REFUSED));
 }
 

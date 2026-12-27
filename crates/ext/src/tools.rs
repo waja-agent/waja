@@ -211,6 +211,11 @@ pub fn step() -> Option<Step> {
     CURRENT.try_with(Step::clone).ok()
 }
 
+/// Does `work` as a part of this step.
+pub(crate) async fn within<T>(step: Step, work: impl Future<Output = T>) -> T {
+    CURRENT.scope(step, work).await
+}
+
 /// A tool's function: receives the arguments the model gave. A long call watches
 /// `kernel::cancel(app)` and returns `Err(Error::Interrupted { partial })` when it is set.
 pub type ToolFn = for<'a> fn(&'a App, Settings) -> LocalBoxFuture<'a, Result<ToolResult>>;
