@@ -432,10 +432,12 @@ pub(in crate::views) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         )
         .child(folder)
         .child(people)
-        .children(leads)
-        .children(why)
+        // these two come and go, so what is below them has a name of its own
+        .children(leads.map(|leads| leads.key("room-lead-part")))
+        .children(why.map(|why| why.key("room-why")))
         .child(
             row()
+                .key("room-form-does")
                 .w_full()
                 .gap(10.)
                 .flex_wrap()

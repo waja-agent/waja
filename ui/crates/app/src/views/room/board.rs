@@ -378,8 +378,11 @@ fn now(s: &Screen, look: &Look, room: &RoomView, agent: &str, (wide, high): (f32
         }
     };
     let step = chat.filter(|chat| doing == Doing::Works && chat.works()).map(|chat| {
-        let step = text(parts::honest(&card::doing(lang, chat)));
-        step.font(look::UI).color(on.mute).truncate_fade().w_full()
+        let step = match card::writes(chat) {
+            true => lang.text("กำลังตอบ").to_owned(),
+            false => parts::honest(&card::doing(lang, chat)),
+        };
+        text(step).font(look::UI).color(on.mute).truncate_fade().w_full()
     });
     let asks = chat.and_then(|chat| asks(s, look, chat, (wide - FACE - APART, high), Some(&s.view)));
     let what = col()

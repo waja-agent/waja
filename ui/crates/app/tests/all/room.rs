@@ -1177,6 +1177,21 @@ fn a_question_of_a_member_is_answered_in_the_room() {
     assert_eq!(w.rt.state.shell.open_room(), Some(ROOM));
 }
 
+/// While its answer comes it is not told to wait for the model.
+#[test]
+fn a_member_that_writes_its_answer_is_told_to_write() {
+    let mut w = seen(&three(), &[line(1, "", &["ann"], "เล่ายอด")]);
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    let slot = w.member_works(7, "ann", "");
+    assert!(w.says_it(words::THINKS) && !w.says_it("กำลังตอบ"), "{:?}", w.texts());
+    w.says(slot, r#"{"delta":{"text":"ยอดเดือนนี้"}}"#);
+    assert!(w.says_it("กำลังตอบ") && !w.says_it(words::THINKS), "{:?}", w.texts());
+    // the answer itself comes to the board as a whole
+    assert!(!w.says_it("ยอดเดือนนี้"));
+    w.says(slot, r#"{"assistant":{"text":"ยอดเดือนนี้ขึ้น"}}"#);
+    assert!(!w.says_it("กำลังตอบ"), "{:?}", w.texts());
+}
+
 /// What waits for the user leads to the room.
 #[test]
 fn what_waits_for_the_user_leads_to_the_room() {
@@ -1954,6 +1969,22 @@ fn a_team_in_a_room_shows_the_board_of_the_room() {
     assert!(w.says_it("ยังไม่ได้หัก"));
     assert!(!w.has_button("กลับแชท"));
     w.button("ไปที่ห้อง ห้อง r1");
+    assert!(w.has("textbox", "ข้อความถึงห้อง"));
+}
+
+/// Whoever comes from a room without a team goes back to it.
+#[test]
+fn the_empty_dashboard_leads_back_to_the_room() {
+    let mut w = seen(&three(), &[]);
+    w.button("Swarm Dashboard");
+    assert!(w.says_it("Dynamic Swarm") && !w.has_button("กลับแชท"), "{:?}", w.texts());
+    // neither the sample nor the same button again makes it forget
+    w.button("ดูตัวอย่าง 32 ตัว");
+    assert!(w.has_button("ไปที่ห้อง ห้อง r1"));
+    w.button("ปิดตัวอย่าง");
+    w.button("Swarm Dashboard");
+    w.button("ไปที่ห้อง ห้อง r1");
+    assert_eq!(w.rt.state.shell.open_room(), Some(ROOM));
     assert!(w.has("textbox", "ข้อความถึงห้อง"));
 }
 

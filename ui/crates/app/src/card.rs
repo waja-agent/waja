@@ -275,6 +275,16 @@ pub(crate) fn doing(lang: Language, chat: &Chat) -> String {
     }
 }
 
+/// Whether the words of its answer come now.
+pub(crate) fn writes(chat: &Chat) -> bool {
+    matches!(chat.work, Work::Busy { waiting: None, .. })
+        && !chat.compacting
+        && matches!(
+            chat.items.iter().next_back(),
+            Some(Item::Assistant { whole: false, .. })
+        )
+}
+
 /// How long the work of a chat has taken. It is a number that goes up with each whole second of the
 /// clock, so that everything that is shown changes at the same time. `short` leaves the minutes of
 /// more than an hour out.

@@ -265,7 +265,7 @@ pub fn team(s: &mut Screen) {
     ];
     p.goes_on(held("m-designer", "designer"), before, &lines.join("\n"));
     p.act(Action::Page(Page::Chat));
-    p.s.studio.dashboard = crate::views::dashboard::Options::about(Some(p.slot));
+    p.s.studio.dashboard = crate::views::dashboard::Options::about(Some(p.slot), None);
     p.s.studio.page = Some(View::Dashboard);
     p.s.crew.stage = Some(Stage::Board);
 }

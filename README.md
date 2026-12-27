@@ -508,10 +508,13 @@ Short commands run once and print one line of JSON on stdout (they are not part 
 ```bash
 waja query chats | chat <id> [until=<at>] | context <id> [<place>] | models | providers | setup | folder
 waja query agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library
+waja query rooms | room <id> [before=<line>]          # the rooms with their threads, and the last lines of one board
 echo "New name" | waja chat rename <id>
 waja chat delete <id>
 echo '{"add":{"when":"daily 09:00","text":"..."}}' | waja chat schedule <id>    # or {"remove":{...}} with the same fields
 echo '{"cwd":"/work/app","when":"every 2h","text":"..."}' | waja agent schedule <id>   # in a new chat of the agent
+echo '{"name":"Sales","folder":"/work/sales","agents":["analyst","lead"],"lead":"lead"}' | waja room save [<id>]
+waja room delete <id>                                 # with the chats of its agents; the files in its folder stay
 echo '{}' | waja app connect <id>                      # {"url":"https://...","title":"..."} without an id
 printf '{"key":"%s"}\n' "$KEY" | waja app connect <id>  # for one with a key, which comes on stdin, never as an argument
 echo '{"tools":{"find":"allow"},"other":"ask"}' | waja app set <id>      # allow | ask | off

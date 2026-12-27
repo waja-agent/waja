@@ -689,7 +689,8 @@ impl Screen {
             && dashboard::subject(&self.studio.dashboard, &self.shell).is_some_and(|chat| chat.slot == *slot)
         {
             // its team is another one now
-            self.studio.dashboard = dashboard::Options::about(Some(*slot));
+            let room = self.studio.dashboard.room.take();
+            self.studio.dashboard = dashboard::Options::about(Some(*slot), room);
         }
 
         let from = match &event {

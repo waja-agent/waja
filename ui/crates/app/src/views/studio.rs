@@ -118,11 +118,11 @@ impl Screen {
             self.studio.market.skills.form = None;
         }
         self.drops_check(tx);
-        let team = self.other_team();
+        let (team, room) = (self.other_team(), self.room_before());
         if self.shell.page() != Page::Chat {
             self.act(Action::Page(Page::Chat), tx);
         }
-        self.studio.dashboard = super::dashboard::Options::about(team);
+        self.studio.dashboard = super::dashboard::Options::about(team, room);
         self.studio.page = Some(view);
         (self.studio.agent, self.studio.gone, self.studio.refused) = (None, None, None);
         self.studio.composer = None;

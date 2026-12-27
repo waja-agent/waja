@@ -43,6 +43,8 @@ pub(super) struct Options {
     sample: Option<Run>,
     /// The chat that it is about, when that is not the one in the window: one of a room, or a thread.
     chat: Option<Slot>,
+    /// The room that the user came from.
+    pub(super) room: Option<String>,
     /// The team that was asked for. Else it is the last one.
     team: Option<u64>,
     selected: Option<u64>,
@@ -63,10 +65,11 @@ impl Options {
         (self.selected, self.whole) = (Some(id), None);
     }
 
-    /// Nothing is chosen of the team of this chat.
-    pub(super) fn about(chat: Option<Slot>) -> Options {
+    /// Nothing is chosen of the team of this chat. The user came from this room.
+    pub(super) fn about(chat: Option<Slot>, room: Option<String>) -> Options {
         Options {
             chat,
+            room,
             ..Default::default()
         }
     }
@@ -75,7 +78,7 @@ impl Options {
         *self = Self {
             sample: Some(example(lang)),
             selected: Some(5),
-            ..Default::default()
+            ..Options::about(self.chat, self.room.take())
         };
     }
 }
@@ -214,6 +217,16 @@ pub(super) fn subject<'a>(opts: &Options, shell: &'a Shell) -> Option<&'a Chat> 
 }
 
 impl Screen {
+    /// The room to go back to from there.
+    pub(super) fn room_before(&mut self) -> Option<String> {
+        match self.studio.page {
+            Some(super::studio::View::Dashboard) if self.shell.page() == Page::Chat => {
+                self.studio.dashboard.room.take()
+            }
+            _ => self.shell.open_room().map(Into::into),
+        }
+    }
+
     /// The chat with a team that the user has before them beside the one in the window: a thread, or an agent
     /// of the room that is open, first one that works. It stays the same while its team is told of.
     pub(super) fn other_team(&self) -> Option<Slot> {
@@ -299,10 +312,16 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         .children((sample && room >= 560.).then(|| {
             parts::button(on, Kind::Plain, lang.text("ปิดตัวอย่าง"))
                 .small()
-                .on_press(|s: &mut Screen| s.studio.dashboard = Options::default())
+                .on_press(|s: &mut Screen| {
+                    let opts = &mut s.studio.dashboard;
+                    *opts = Options::about(opts.chat, opts.room.take());
+                })
                 .build()
         }))
-        .child(back(s, on, chat, if found.is_some() && !sample { asks } else { 0 }));
+        .child(match found {
+            Some((_, false)) => back(s, on, chat.and_then(|chat| chat.room.as_deref()), asks),
+            _ => back(s, on, opts.room.as_deref(), 0),
+        });
     let page = col()
         .w_full()
         .h_full()
@@ -443,9 +462,8 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
 
 /// The way to the chat, and how many requests wait there for the user, or to its room. A thread is still open
 /// beside either.
-fn back(s: &Screen, on: &Ground, chat: Option<&Chat>, asks: usize) -> El {
-    let room = chat.and_then(|chat| s.shell.room(chat.room.as_deref()?));
-    if let Some(room) = room {
+fn back(s: &Screen, on: &Ground, room: Option<&str>, asks: usize) -> El {
+    if let Some(room) = room.and_then(|room| s.shell.room(room)) {
         let id = room.item.id.clone();
         let name = on.lang.to_room(&parts::honest(&room.item.name));
         return parts::button(on, Kind::First, name)
