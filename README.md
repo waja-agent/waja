@@ -19,6 +19,7 @@ Verified:
 Open:
 
 - `anthropic` and `gemini` are written from the official documentation and tested offline against it. They have not been run against the live API.
+- Signing in with ChatGPT and the quota of OpenCode Go are written from the official documentation and tested offline. Neither has been run with a real account yet. The quota of ChatGPT has been read once through a real Codex CLI.
 - Linux x86_64 has only been run in emulation (Rosetta on a Mac), and the whole gate has not passed there in one run: 1051 tests passed and 22 failed. Of these, 21 pass when nothing else runs beside them, and one showed a fault that is fixed now.
 - The gate of `ui/` has not passed on Linux in one run. On aarch64 the 17 tests that failed pass since the fixes and with the packages they need. On x86_64 it has not been run. See `docs/p1-results.md`.
 
@@ -431,8 +432,31 @@ Set the key yourself, in your own terminal or editor. Do not put it on a command
 
 - `anthropic` (`ANTHROPIC_API_KEY`) and `gemini` (`GEMINI_API_KEY`): written from the official documentation and tested offline against it. Not yet run against the live API.
 - Chat-completions providers: `openrouter`, `venice`, `openai`, `groq`, `deepseek`, `mistral`, `xai`, `together`, `fireworks`, `cerebras`, `nvidia`, `huggingface`, `moonshot`, `alibaba`, `zai`, `minimax`, `deepinfra`, `sambanova`, `vercel`, `waja-zen`, `waja-go`. They ship as presets and have never been run against their live APIs.
+- `chatgpt`: the models of your ChatGPT plan. It takes a sign-in in the browser instead of a key, see below.
 - Local servers: `ollama`, `lmstudio`, `llamacpp`, `vllm`. Give the address with `waja provider <name> <url>`.
 - `custom`: any chat-completions endpoint. Give the address with `waja provider custom <url>`.
+
+### Your ChatGPT plan
+
+Choose **ChatGPT** as the provider in the app, then press [**Sign in with ChatGPT**](ui/shots/window-setup-sign-in-light.png) (ล็อกอินด้วย ChatGPT). Without the app:
+
+```bash
+waja account connect chatgpt      # prints the address to sign in at, and waits up to 15 minutes
+waja provider chatgpt
+waja models
+```
+
+Waja signs in under its own name through the sign-in that OpenAI offers to other programs. It does not read the files of the Codex CLI. What it uses counts against the limits of your plan. The tokens are kept in `model-auth/chatgpt.json` in the Waja home, readable by your user only, and go to OpenAI alone. **Sign out** (ออกจากระบบ) or `waja account disconnect chatgpt` deletes them. You can also withdraw the permission in the settings of ChatGPT.
+
+### What is left of your plans
+
+**Settings → Providers → Plans and quota** (แผนและโควต้า) shows [how much of each plan is left](ui/shots/window-settings-plans-light.png) and when it is reset. The numbers are read when you open the page or press **Refresh** (อ่านใหม่), and the page says how old they are.
+
+- **ChatGPT**: read through the [Codex CLI](https://github.com/openai/codex), because OpenAI offers other programs no way to ask. Install it and run `codex login` with the same account. The numbers are those of the account that the Codex CLI is signed in with, even if Waja is signed in with another one.
+- **OpenCode Go**: read from OpenCode with the key of the provider `waja-go`.
+- **OpenCode Zen**: OpenCode does not tell what is left.
+
+`waja query quota` prints the same as JSON.
 
 ## Use
 
@@ -506,7 +530,7 @@ Rules a front end has to know:
 Short commands run once and print one line of JSON on stdout (they are not part of a chat, and each needs its own process):
 
 ```bash
-waja query chats | chat <id> [until=<at>] | context <id> [<place>] | models | providers | setup | folder
+waja query chats | chat <id> [until=<at>] | context <id> [<place>] | models | providers | quota | setup | folder
 waja query agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library
 waja query rooms | room <id> [before=<line>]          # the rooms with their threads, and the last lines of one board
 echo "New name" | waja chat rename <id>
@@ -525,6 +549,7 @@ waja library news | remove <id>
 echo '{"title":"...","says":"...","text":"..."}' | waja skill save [<name>]    # and: waja skill delete <name>
 waja keeper status | stop                             # what goes on without the app
 printf '%s\n' "$KEY" | waja key set <provider>      # the key comes on stdin, never as an argument
+waja account connect | disconnect <provider>         # for a provider with `sign_in`; the first prints {"visit":{"url":"..."}} and waits
 waja trust only <folder>                              # and: waja trust off only <folder>; for a project folder (one with AGENTS.md, .waja or .agents/skills) at or above the folder it is run in
 ```
 

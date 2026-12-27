@@ -12,6 +12,7 @@ mod look;
 mod market;
 mod nested;
 mod parts;
+mod plans;
 mod port;
 mod room;
 mod schedule;

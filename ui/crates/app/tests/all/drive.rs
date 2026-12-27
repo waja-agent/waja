@@ -230,6 +230,9 @@ fn word(effect: &Effect) -> Option<String> {
         },
         Effect::Close { .. } => "close".into(),
         Effect::Call { what, .. } => called(what),
+        Effect::ConnectApp { order, .. } if order.provider.is_some() => {
+            format!("sign in to {}", order.provider.as_deref().unwrap_or_default())
+        }
         Effect::ConnectApp { order, .. } => format!("connect {}", order.id.as_deref().unwrap_or("new")),
         Effect::StopConnect { .. } => "give up connecting".into(),
         Effect::Copy(text) => format!("copy {text}"),
@@ -280,6 +283,7 @@ fn called(call: &Call) -> String {
         Call::Delete { chat } => format!("delete {chat}"),
         Call::SetApp { id, .. } => format!("set app {id}"),
         Call::DisconnectApp { id } => format!("disconnect app {id}"),
+        Call::SignOut { provider } => format!("sign out of {provider}"),
         Call::RefreshApp { id } => format!("refresh app {id}"),
         Call::CheckPackage { source } => format!("check {source}"),
         Call::CheckUpdate { id } => format!("check update {id}"),

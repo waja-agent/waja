@@ -62,6 +62,8 @@ pub struct SetUp {
     pub(super) wrong: Option<&'static str>,
     /// Whether the last button was pressed with a key.
     by_keys: bool,
+    /// The time of a picture, in place of that of the computer.
+    pub(super) at: Option<i64>,
 }
 
 /// A provider that is to get another address while it has a key.
@@ -118,6 +120,8 @@ pub struct Stage {
     step: Option<Step>,
     changing: Option<Step>,
     wrong: Option<String>,
+    /// The provider that is signed in to.
+    signing: Option<String>,
 }
 
 // ---- what happens ----
@@ -155,6 +159,7 @@ impl Screen {
             page: shell.page(),
             step: self.step(),
             changing: shell.changing(),
+            signing: shell.signing().map(|signing| signing.provider.clone()),
             wrong: wrong.or(shell.no_models()).or(shell.unknown()).map(str::to_string),
         }
     }
@@ -178,6 +183,7 @@ impl Screen {
                 self.set_up.open = Some(step); // why not is seen there
             }
         }
+        self.sign_in_went_on(before.signing.clone(), tx);
         let goes = self.key_goes();
         if goes.is_some() && self.set_up.key_for.is_some() && self.set_up.key_for != goes {
             self.set_up.key.clear();
@@ -194,6 +200,7 @@ impl Screen {
         if let Some(wrong) = now.wrong.filter(|wrong| before.wrong.as_ref() != Some(wrong)) {
             tx.announce(wrong, LiveRegion::Assertive);
         }
+        self.asks_for_plans(tx);
     }
 
     /// The window is not seen any more.
@@ -572,7 +579,13 @@ impl Draw<'_> {
             Step::Model => !setup.model.is_empty(),
             Step::Folder => s.shell.settings().made,
         };
-        let (key, name, change) = name(self.on.lang, step);
+        let signs_in = step == Step::Key && s.shell.takes_sign_in(&setup.provider);
+        let (key, name, change) = if signs_in {
+            let lang = self.on.lang;
+            ("step-key", lang.text(words::ACCOUNT), lang.text(words::CHANGE_ACCOUNT))
+        } else {
+            name(self.on.lang, step)
+        };
         let mut says = col()
             .grow(1.0)
             .w(0.0)
@@ -581,7 +594,8 @@ impl Draw<'_> {
             says = if is_done {
                 says.children(self.value(step, setup))
             } else {
-                says.child(lines(on.lang.text(card::lacks(step)), on.mute))
+                let lacks = if signs_in { words::NO_ACCOUNT } else { card::lacks(step) };
+                says.child(lines(on.lang.text(lacks), on.mute))
             };
         }
         let change = (is_done && !is_open).then(|| {
@@ -620,6 +634,7 @@ impl Draw<'_> {
         let body = is_open.then(|| {
             let body = match step {
                 Step::Provider => self.provider(is_done),
+                Step::Key if signs_in => self.account(is_done, setup),
                 Step::Key => self.key(is_done, setup),
                 Step::Model => self.model(is_done),
                 Step::Folder => self.folder(is_done),
@@ -676,6 +691,11 @@ impl Draw<'_> {
                 lines(self.title(&setup.provider), on.ink),
                 honest("value-address", &setup.url),
             ],
+            Step::Key if s.shell.takes_sign_in(&setup.provider) => vec![if self.is_refused(step) {
+                lines(lang.text(words::SIGN_IN_REFUSED), on.bad)
+            } else {
+                lines(lang.text(words::SIGNED_IN), on.ink)
+            }],
             Step::Key if self.is_refused(step) => vec![lines(lang.text(words::KEY_REFUSED), on.bad)],
             Step::Key if setup.key == KeyState::Set => vec![lines(lang.text(words::KEY_IS_SET), on.ink)],
             Step::Key => vec![],
@@ -797,6 +817,7 @@ impl Draw<'_> {
                     words::about_provider(&item.name).map_or_else(|| item.description.clone(), str::to_string)
                 },
                 note: match item.key {
+                    KeyState::Set if item.sign_in => lang.text(words::SIGNED_IN),
                     KeyState::Set => lang.text(words::HAS_KEY),
                     KeyState::NotNeeded => lang.text(words::NEEDS_NO_KEY),
                     _ => "",

@@ -288,6 +288,13 @@ pub const PROVIDER_HELP: &str = "ไม่แน่ใจให้เลือ�
 pub const PROVIDER_KEY: &str = "key ขอได้จากหน้าเว็บของผู้ให้บริการเจ้านั้น";
 pub const CHANGE_PROVIDER: &str = "เปลี่ยนผู้ให้บริการ";
 pub const SEARCH_PROVIDER: &str = "ค้นหาผู้ให้บริการ";
+/// For a provider that the user signs in to: in place of what is said of a key.
+pub const SIGNED_IN: &str = "ล็อกอินแล้ว";
+pub const ACCOUNT: &str = "บัญชี";
+pub const CHANGE_ACCOUNT: &str = "จัดการบัญชี";
+pub const NO_ACCOUNT: &str = "ยังไม่ได้ล็อกอิน";
+pub const SIGN_IN_REFUSED: &str = "ล็อกอินนี้ใช้ไม่ได้แล้ว ล็อกอินใหม่";
+pub const SIGN_OUT: &str = "ออกจากระบบ";
 pub const HAS_KEY: &str = "มี key แล้ว";
 pub const NEEDS_NO_KEY: &str = "ไม่ต้องใช้ key";
 /// What tells a provider from the others. One that is not among them is told in the words of `waja`.
@@ -296,6 +303,7 @@ pub fn about_provider(name: &str) -> Option<&'static str> {
         "litellm" => "พร็อกซี LiteLLM ของคุณเอง ใช้ได้ทุกโมเดลที่ตั้งไว้ในนั้น",
         "alibaba" => "โมเดล Qwen จ่ายตามที่ใช้",
         "anthropic" => "โมเดล Claude จ่ายตามที่ใช้",
+        "chatgpt" => "โมเดลในแผน ChatGPT ของคุณ ล็อกอินแทนการใช้ key",
         "cerebras" => "โมเดลเปิด ตอบเร็วมาก",
         "deepinfra" => "โมเดลเปิด ราคาถูก",
         "deepseek" => "โมเดล DeepSeek จ่ายตามที่ใช้",

@@ -110,6 +110,8 @@ pub struct Screen {
     pub(super) copied: super::copied::Copied,
     /// Whether the system asks for less motion.
     pub(super) reduced: Cell<bool>,
+    /// The Unix time in seconds at which the window is drawn.
+    pub(super) unix: Cell<i64>,
     /// Whether the window has no room for the list beside the page. Set as it is drawn.
     pub(super) narrow: Cell<bool>,
     /// The steps that are unfolded: each group by its chat and the number of its first step.
@@ -505,6 +507,11 @@ pub const SCENES: &[Scene] = &[
     ("window-settings-failed", scenes::settings_failed),
     ("window-settings-key", scenes::settings_key),
     ("window-settings-key-moves", scenes::key_moves),
+    ("window-settings-plans", scenes::plans::plans),
+    ("window-settings-plans-none", scenes::plans::none),
+    ("window-setup-sign-in", scenes::plans::sign_in),
+    ("window-setup-sign-in-waits", scenes::plans::signing_in),
+    ("window-setup-sign-in-failed", scenes::plans::not_signed_in),
     ("window-quit", scenes::quit),
     ("window-quit-open", scenes::quit_open),
     ("window-quit-working", scenes::quit_working),
@@ -536,6 +543,9 @@ pub const SCENES: &[Scene] = &[
     ("window-setup-folder-360", scenes::folder),
     ("window-settings-360", scenes::settings),
     ("window-settings-key-moves-360", scenes::key_moves),
+    ("window-settings-plans-360", scenes::plans::plans),
+    ("window-settings-plans-none-360", scenes::plans::none),
+    ("window-setup-sign-in-waits-360", scenes::plans::signing_in),
 ];
 
 /// The size of the picture of a scene. One whose name ends in a number is as wide as that.
@@ -595,6 +605,7 @@ impl Screen {
             copied: Default::default(),
             inspect: Default::default(),
             reduced: Cell::new(false),
+            unix: Cell::new(0),
             narrow: Cell::new(false),
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
@@ -1126,6 +1137,11 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
     let look = s.look.of(s.studio.dark.unwrap_or(cx.system_dark()));
     look.window.begin(cx);
     s.reduced.set(cx.is_reduced_motion());
+    s.unix.set(cx.unix_ms().div_euclid(1000));
+    if setup::preferences::plans::sees_plans(s) {
+        // what is said of times there goes on by the minute
+        cx.wake_at_unix((cx.unix_ms().div_euclid(60_000) + 1) * 60_000);
+    }
     let page = match &s.picture {
         Picture::None => match &s.unfit {
             Some(unfit) => unfit::page(unfit, &look.window, cx),

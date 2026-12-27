@@ -180,6 +180,7 @@ impl Shell {
         let gone = self.market.connecting.drain(..);
         way.effects
             .extend(gone.map(|one| Effect::StopConnect { call: one.call }));
+        self.stop_sign_in(way);
     }
 
     /// The server says where the user signs in.

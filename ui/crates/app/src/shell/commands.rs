@@ -79,6 +79,9 @@ pub(super) enum Asked {
     DisconnectApp {
         id: String,
     },
+    SignOut {
+        provider: String,
+    },
     /// A package that is looked at: there is one at a time.
     Check,
     News,
@@ -145,6 +148,8 @@ pub(super) enum Question {
     /// The skill that was loaded last.
     Skill,
     Rooms,
+    /// What is left of the plans.
+    Quota,
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -350,6 +355,7 @@ impl Shell {
             Question::Library => "library".into(),
             Question::Skill => format!("skill {}", self.loaded_skill()),
             Question::Rooms => "rooms".into(),
+            Question::Quota => "quota".into(),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => match self.chat(slot).and_then(Chat::beginning) {
                     Some(at) => format!("chat {id} until={at}"),
@@ -401,7 +407,7 @@ impl Shell {
     }
 
     pub(super) fn called(&mut self, call: u64, result: Result<String, String>, way: &mut Way) {
-        if self.app_connected(call, &result, way) {
+        if self.app_connected(call, &result, way) || self.account_told(call, &result, way) {
             return;
         }
         let Some(asked) = self.calls.take(call) else { return };
@@ -466,6 +472,7 @@ impl Shell {
             Asked::RefreshApp { id, sets } => self.app_refreshed(id, sets, result, way),
             Asked::SetApp { id, set } => self.app_was_set(id, &set, result, way),
             Asked::DisconnectApp { id } => self.app_disconnected(id, result, way),
+            Asked::SignOut { provider } => self.signed_out(provider, result, way),
             Asked::Check => self.package_checked(result),
             Asked::News => self.news_told(result),
             Asked::AddPackage => self.package_added(result, way),
@@ -554,7 +561,7 @@ impl Shell {
     }
 
     /// What was or will be told of the models is no longer about the provider that is set.
-    fn forget_models(&mut self) {
+    pub(super) fn forget_models(&mut self) {
         self.compose.inference = Default::default();
         for chat in &mut self.chats {
             chat.compose.inference = Default::default();
@@ -633,6 +640,7 @@ impl Shell {
             (Question::Library, Query::Library(items)) => self.learn_library(items, way),
             (Question::Skill, Query::Skill(skill)) => self.learn_skill(*skill),
             (Question::Rooms, Query::Rooms(rooms)) => self.learn_rooms(rooms),
+            (Question::Quota, Query::Quota(plans)) => self.learn_quota(plans),
             (Question::Models, Query::Models(models, windows)) => {
                 self.models = Some(models);
                 self.windows = windows;

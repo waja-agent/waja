@@ -239,6 +239,10 @@ pub enum Call {
     DisconnectApp {
         id: String,
     },
+    /// Forgets the sign-in to a provider.
+    SignOut {
+        provider: String,
+    },
     /// Asks the server of an app for its tools again. It is slow, and changes nothing that the user has set.
     RefreshApp {
         id: String,
@@ -294,7 +298,7 @@ impl Call {
 }
 
 /// The app that is to be connected, or to be signed in to again: one that `waja` knows by its `id`, or one
-/// at an address of the user.
+/// at an address of the user. Or a `provider`, which has nothing of the rest.
 #[derive(Debug, Default)]
 pub struct ConnectApp {
     pub id: Option<String>,
@@ -303,6 +307,8 @@ pub struct ConnectApp {
     pub title: Option<String>,
     /// For an app that is opened with a key.
     pub key: Option<Secret>,
+    /// The provider that the user signs in to, in place of an app.
+    pub provider: Option<String>,
 }
 
 /// What becomes of a message that a chat sends by itself. The time is `every 30m`, `at 09:00` or

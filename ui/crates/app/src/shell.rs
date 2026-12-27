@@ -8,6 +8,7 @@ mod fields;
 mod held;
 mod library;
 mod market;
+mod plans;
 mod rooms;
 mod schedules;
 mod threads;
@@ -29,6 +30,7 @@ use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
 pub use library::{Added, Check, Wanted};
 pub use market::{AppOrder, AppRefusal, Connecting};
+pub use plans::Signing;
 pub use rooms::RoomView;
 use schedules::Scheduled;
 pub use schedules::Whose;
@@ -213,6 +215,7 @@ pub struct Shell {
     leads: bool,
     lasting: agents::Lasting,
     market: market::Market,
+    plans: plans::Plans,
     library: library::Library,
     rooms: rooms::Rooms,
     threads: threads::Threads,
@@ -268,6 +271,7 @@ impl Shell {
             leads: false,
             lasting: Default::default(),
             market: Default::default(),
+            plans: Default::default(),
             library: Default::default(),
             rooms: Default::default(),
             threads: Default::default(),
@@ -592,7 +596,11 @@ impl Shell {
                 self.ask(Question::Schedules, &mut way);
             }
             Event::Incoming { slot, what } => self.incoming(slot, what, &mut way),
-            Event::Visit { call, url } => self.visits(call, url, &mut way),
+            Event::Visit { call, url } => {
+                if !self.account_page(call, &url, &mut way) {
+                    self.visits(call, url, &mut way);
+                }
+            }
             Event::Called { call, result } => self.called(call, result, &mut way),
             Event::FolderMade { path, result } => self.folder_made(path, result, &mut way),
             Event::Tied(tied) => self.tied(tied, &mut way),
@@ -859,6 +867,10 @@ impl Shell {
             Action::StopConnect { app } => self.stop_connect(app.as_deref(), way),
             Action::SetApp { id, set } => self.set_app(id, set, way),
             Action::DisconnectApp { id } => self.disconnect_app(id, way),
+            Action::ReadQuota => self.read_quota(way),
+            Action::SignIn { provider } => self.sign_in(provider, way),
+            Action::StopSignIn => self.stop_sign_in(way),
+            Action::SignOut { provider } => self.sign_out(provider, way),
             Action::KnowApps => self.settings.knows_apps = true,
             Action::LoadLibrary => self.load_library(way),
             Action::LookForNews => self.look_for_news(way),

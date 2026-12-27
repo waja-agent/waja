@@ -238,6 +238,16 @@ pub enum Action {
     DisconnectApp {
         id: String,
     },
+    /// Asks each plan of the user for what is left of it.
+    ReadQuota,
+    /// Signs in to a provider that takes no key. The user does that in the browser.
+    SignIn {
+        provider: String,
+    },
+    StopSignIn,
+    SignOut {
+        provider: String,
+    },
     /// The user has read that Waja asks before the tools of apps are used.
     KnowApps,
     /// Asks which packages and which skills there are, and now and then whether there are newer ones.

@@ -34,6 +34,8 @@ const CALL: Duration = Duration::from_secs(60);
 const FAR: Duration = Duration::from_secs(120);
 /// How long an app may take to be connected. `waja` itself waits three minutes for the user to sign in.
 const SIGN_IN: Duration = Duration::from_secs(300);
+/// The same for a provider that the user signs in to, where `waja` waits for fifteen.
+const SIGN_IN_TO_PROVIDER: Duration = Duration::from_secs(16 * 60);
 /// How long to wait before a `waja` that did not start is started again.
 const AGAIN: Duration = Duration::from_secs(1);
 
@@ -237,7 +239,11 @@ impl Processes {
         visit: Box<dyn FnOnce(String) + Send>,
         given_up: &Closing,
     ) -> Result<String, String> {
-        let late = Instant::now() + SIGN_IN;
+        let late = Instant::now()
+            + match order.provider {
+                Some(_) => SIGN_IN_TO_PROVIDER,
+                None => SIGN_IN,
+            };
         let until = || given_up.get().copied().unwrap_or(late);
         // the key is on the input alone, and with it what the user wrote
         let key = order.key.as_ref().map(|key| key.reveal());
@@ -251,9 +257,13 @@ impl Processes {
             .filter_map(|(name, text)| Some((name, text?)))
             .collect();
         let given = Secret::new(serde_json::to_string(&given).map_err(|error| error.to_string())?);
-        let args: Vec<&str> = ["app", "connect"].into_iter().chain(order.id.as_deref()).collect();
+        let args: Vec<&str> = match &order.provider {
+            Some(provider) => vec!["account", "connect", provider],
+            None => ["app", "connect"].into_iter().chain(order.id.as_deref()).collect(),
+        };
         let mut program = self.start_in(&args, Path::new(cwd))?;
-        program.tell(Some(given.reveal()), late);
+        let given_to_it = order.provider.is_none().then(|| given.reveal());
+        program.tell(given_to_it, late);
         drop((order, given));
         let (mut visit, mut last) = (Some(visit), Vec::new());
         let mut heard = |line: &[u8]| {
@@ -360,6 +370,7 @@ impl Processes {
             Call::ScheduleAgent { id, .. } => (vec!["agent", "schedule", id], json.as_deref()),
             Call::SetApp { id, .. } => (vec!["app", "set", id], json.as_deref()),
             Call::DisconnectApp { id } => (vec!["app", "disconnect", id], None),
+            Call::SignOut { provider } => (vec!["account", "disconnect", provider], None),
             Call::RefreshApp { id } => (vec!["app", "refresh", id], None),
             Call::CheckPackage { .. } | Call::CheckUpdate { .. } => (vec!["library", "check"], json.as_deref()),
             Call::News => (vec!["library", "news"], None),

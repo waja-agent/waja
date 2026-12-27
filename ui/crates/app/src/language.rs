@@ -195,6 +195,12 @@ impl Language {
             words::PROVIDER_KEY => "Get an API key from your provider.",
             words::CHANGE_PROVIDER => "Change provider",
             words::SEARCH_PROVIDER => "Search providers",
+            words::SIGNED_IN => "Signed in",
+            words::ACCOUNT => "Account",
+            words::CHANGE_ACCOUNT => "Manage account",
+            words::NO_ACCOUNT => "Not signed in",
+            words::SIGN_IN_REFUSED => "This sign-in no longer works. Sign in again",
+            words::SIGN_OUT => "Sign out",
             words::HAS_KEY => "Key saved",
             words::NEEDS_NO_KEY => "No key needed",
             words::ADDRESS_EMPTY => "Enter a server URL",
@@ -1739,6 +1745,124 @@ impl Language {
         } else {
             format!("{count} pending, oldest first. Respond here or in chat.")
         }
+    }
+    pub fn sign_in_to(self, title: &str) -> String {
+        if self.english() {
+            format!("Sign in with {title}")
+        } else {
+            format!("ล็อกอินด้วย {title}")
+        }
+    }
+    /// How much of a plan is left, in percent.
+    pub fn left(self, percent: u64) -> String {
+        if self.english() {
+            format!("{percent}% left")
+        } else {
+            format!("เหลือ {percent}%")
+        }
+    }
+    /// A stretch of time that a plan allows so much in, as `waja` calls it.
+    pub fn window_of(self, name: &str, minutes: Option<u64>) -> String {
+        let en = self.english();
+        let known = match name {
+            "five_hour" => Some(("5 hours", "5 ชั่วโมง")),
+            "week" => Some(("Week", "สัปดาห์")),
+            "month" => Some(("Month", "เดือน")),
+            _ => None,
+        };
+        match (known, minutes) {
+            (Some((english, thai)), _) => (if en { english } else { thai }).to_owned(),
+            (None, Some(minutes)) => self.span(minutes as i64 * 60),
+            (None, None) => (if en { "Limit" } else { "ขีดจำกัด" }).to_owned(),
+        }
+    }
+    /// So long, in the largest unit that says enough of it.
+    fn span(self, seconds: i64) -> String {
+        let en = self.english();
+        let of = |count: i64, one: &str, some: &str, thai: &str| match (en, count) {
+            (true, 1) => format!("1 {one}"),
+            (true, _) => format!("{count} {some}"),
+            (false, _) => format!("{count} {thai}"),
+        };
+        let minutes = seconds / 60;
+        let (days, hours) = (minutes / (24 * 60), minutes / 60);
+        if days >= 2 {
+            of(days, "day", "days", "วัน")
+        } else if hours >= 1 {
+            let hours = of(hours, "hour", "hours", "ชม.");
+            match minutes % 60 {
+                0 => hours,
+                rest => format!("{hours} {}", of(rest, "min", "min", "นาที")),
+            }
+        } else {
+            of(minutes.max(1), "minute", "minutes", "นาที")
+        }
+    }
+    /// When a stretch of a plan begins anew, so many seconds from now.
+    pub fn resets_in(self, seconds: i64) -> String {
+        match (self.english(), seconds > 0) {
+            (true, true) => format!("Resets in {}", self.span(seconds)),
+            (true, false) => "Reset since, refresh".into(),
+            (false, true) => format!("รีเซ็ตในอีก {}", self.span(seconds)),
+            (false, false) => "รีเซ็ตแล้ว กดอ่านใหม่".into(),
+        }
+    }
+    /// How long ago numbers were read.
+    pub fn read_ago(self, seconds: i64) -> String {
+        match (self.english(), seconds < 60) {
+            (true, true) => "Read just now".into(),
+            (true, false) => format!("Read {} ago", self.span(seconds)),
+            (false, true) => "อ่านเมื่อครู่นี้".into(),
+            (false, false) => format!("อ่านเมื่อ {}ที่แล้ว", self.span(seconds)),
+        }
+    }
+    /// Why the user was not signed in to a provider, or not signed out. What is not known is told in the words
+    /// of `waja`.
+    pub fn not_signed_in(self, why: &str) -> String {
+        if self.english() {
+            return self.text(why).to_owned();
+        }
+        if let Some(status) = why.strip_prefix("OpenAI did not take the ChatGPT sign-in: it answered ") {
+            return format!("OpenAI ไม่รับการล็อกอินนี้ (ตอบ {status}) ลองล็อกอินอีกครั้ง");
+        }
+        let known = match why {
+            "Nobody signed in to ChatGPT within 15 minutes" => "รอล็อกอินเกิน 15 นาทีแล้ว กดล็อกอินอีกครั้ง",
+            "The ChatGPT sign-in was declined" => "การล็อกอินถูกปฏิเสธหรือยกเลิกในเบราว์เซอร์ กดล็อกอินอีกครั้ง",
+            "You signed in, but did not allow Waja to use your ChatGPT plan, so nothing was kept" => {
+                "ล็อกอินแล้วแต่ไม่ได้อนุญาตให้ Waja ใช้แผน ChatGPT จึงไม่ได้เก็บอะไรไว้"
+            }
+            "That is another ChatGPT account. Sign out first to change it" => {
+                "เป็นคนละบัญชีกับที่ล็อกอินไว้ ถ้าจะเปลี่ยนบัญชีให้ออกจากระบบก่อน"
+            }
+            other => other,
+        };
+        known.to_owned()
+    }
+    /// Why a plan tells no numbers, for what `waja` is known to say. The rest is told in its words.
+    pub fn no_quota(self, why: &str) -> Option<String> {
+        if self.english() {
+            return None;
+        }
+        if let Some(status) = why.strip_prefix("OpenCode answered ") {
+            return Some(format!("OpenCode ตอบกลับว่า {status} ลองอ่านใหม่"));
+        }
+        let known = match why {
+            "It did not answer within 20 seconds" => "ไม่ตอบภายใน 20 วินาที ลองอ่านใหม่",
+            "It told of no limit" => "ไม่ได้บอกขีดจำกัดมา",
+            "The Codex CLI did not answer" | "The Codex CLI could not tell what is left" => {
+                "อ่านโควต้าจาก Codex CLI ไม่ได้ ลองอ่านใหม่"
+            }
+            "There is no key of OpenCode Go" => "ยังไม่มี key ของ OpenCode Go",
+            "OpenCode did not accept the key" => "OpenCode ไม่รับ key นี้ ใส่ key ใหม่",
+            "The key has no OpenCode Go plan" => "key นี้ไม่มีแผน OpenCode Go",
+            "OpenCode cannot be reached" => "ติดต่อ OpenCode ไม่ได้ ลองอ่านใหม่",
+            "The provider waja-go has another address in the config" => {
+                "ที่อยู่ของ Waja Go ถูกเปลี่ยนในการตั้งค่า จึงไม่ส่ง key ไปถามโควต้า"
+            }
+            "OpenCode Zen does not tell what is left" => "ผู้ให้บริการไม่เปิดให้อ่านยอดคงเหลือ",
+            _ => return None,
+        };
+        Some(known.into())
     }
     pub fn use_provider(self, title: &str) -> String {
         if !self.english() {

@@ -591,7 +591,11 @@ fn a_key_goes_to_no_new_place_without_a_yes() {
     assert_eq!(what, format!("provider litellm {NEW}"));
     w.answer(called, Ok("Provider changed"));
     w.told(&at_new("set"), &with_key().replace("http://localhost:4000/v1", NEW));
-    assert_eq!(brief(&w.did()), ["query models"]);
+    assert_eq!(
+        brief(&w.did()),
+        ["query models", "query quota"],
+        "the plans are in view again"
+    );
 
     // another place is another computer, another port or another way to it, and not another path
     for (url, asks) in [
@@ -1402,6 +1406,9 @@ fn settings_connect_waits_for_confirmation_and_forgets_unsent_keys() {
     w.did();
     w.rt.click("settings-providers");
     w.settle();
+    let asked = call(&w.did(), "query quota");
+    w.answer(asked, Ok(r#"{"quota":[]}"#));
+    w.settle();
     w.rt.click("connect-ollama");
     w.settle();
     assert!(w.has_button(&words::use_provider("Ollama")));
@@ -1412,6 +1419,7 @@ fn settings_connect_waits_for_confirmation_and_forgets_unsent_keys() {
     w.settle();
     w.rt.click("settings-providers");
     w.settle();
+    assert_eq!(brief(&w.did()), ["query quota"]);
     w.button(words::CHANGE_KEY);
     assert!(w.key_is_empty());
     assert!(w.did().is_empty());

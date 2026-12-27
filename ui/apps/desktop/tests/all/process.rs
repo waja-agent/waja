@@ -954,6 +954,32 @@ fn a_change_is_saved_while_an_app_waits_for_the_browser() {
 }
 
 #[test]
+fn a_provider_is_signed_in_to_and_out_of_by_its_name() {
+    let folder = Folder::new();
+    let body = r#"
+        printf '%s\n' "$*" >> "$here/args"
+        [ "$2" = connect ] && { cat > "$here/input"; echo '{"visit":{"url":"https://auth.openai.com/authorize?state=1"}}'; }
+        echo '{"ok":{}}'"#;
+    let processes = processes(&folder, body);
+    let order = ConnectApp {
+        provider: Some("chatgpt".into()),
+        ..Default::default()
+    };
+    let (_holds, told) = connects(&processes, &folder, order);
+    let page = "https://auth.openai.com/authorize?state=1";
+    assert_eq!(told.recv_timeout(LIMIT), Ok(Told::Visit(page.into())));
+    assert_eq!(told.recv_timeout(LIMIT), Ok(Told::Done(Ok(r#"{"ok":{}}"#.into()))));
+    assert_eq!(folder.read("input"), "", "there is nothing to be told");
+    let provider = "chatgpt".into();
+    let out = called(&processes, Call::SignOut { provider }, &folder.0);
+    assert_eq!(out, Ok(r#"{"ok":{}}"#.into()));
+    assert_eq!(
+        folder.read("args"),
+        "account connect chatgpt\naccount disconnect chatgpt\n"
+    );
+}
+
+#[test]
 fn giving_up_ends_the_program() {
     let folder = Folder::new();
     let (holds, told) = connects(&processes(&folder, SIGNS_IN), &folder, ConnectApp::default());
@@ -982,6 +1008,7 @@ fn the_key_of_an_app_is_on_no_command_line() {
         url: Some("https://mcp.example.com/mcp".into()),
         title: Some("งาน \"ของฉัน\"\n".into()),
         key: Some(Secret::new(KEY.into())),
+        provider: None,
     };
     assert!(!format!("{order:?}").contains(KEY));
     let (_holds, told) = connects(&processes(&folder, body), &folder, order);

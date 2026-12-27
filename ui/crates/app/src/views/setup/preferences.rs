@@ -1,5 +1,6 @@
 //! Settings use a separate navigation column. First use still follows the missing steps.
 mod devices;
+pub(in crate::views) mod plans;
 mod qr;
 use super::{Draw, NOTHING, Screen};
 use crate::views::agents::Go;
@@ -101,7 +102,7 @@ impl Section {
                     "Connect a provider and manage its API key.",
                     "เชื่อมต่อผู้ให้บริการและจัดการคีย์ API",
                 ],
-                keywords: "url endpoint server address คีย์ ที่อยู่ เซิร์ฟเวอร์",
+                keywords: "url endpoint server address plan quota usage limit chatgpt codex opencode คีย์ ที่อยู่ เซิร์ฟเวอร์ แผน โควต้า คงเหลือ ล็อกอิน",
             },
             Models => Info {
                 id: "models",
@@ -218,6 +219,9 @@ impl Section {
         }
         tx.scroll_to_y("setup", 0.);
         s.background_goes_on();
+        if self == Providers {
+            s.act(Action::ReadQuota, tx);
+        }
     }
 }
 
@@ -230,6 +234,11 @@ impl Navigation {
     /// For a picture of the window.
     pub(super) fn look(&mut self) {
         self.current = Appearance;
+    }
+
+    /// For a picture of the window.
+    pub(in crate::views) fn providers(&mut self) {
+        self.current = Providers;
     }
 
     /// For a picture of the window.
@@ -925,7 +934,7 @@ impl Draw<'_> {
                 self.setting(&item.title, desc, button)
             })
             .collect();
-        col().w_full().gap(28.).child(active).children(
+        col().w_full().gap(28.).child(active).child(self.plans()).children(
             (!choices.is_empty()).then(|| self.group(tr(on, "Available providers", "ผู้ให้บริการที่เลือกได้"), choices)),
         )
     }
