@@ -32,6 +32,7 @@ mod find;
 mod foreign;
 mod outside;
 mod routine;
+mod rules;
 mod skills;
 mod split_find;
 mod unrestricted;

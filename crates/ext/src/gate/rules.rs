@@ -1,6 +1,7 @@
 //! The rules of the user on what may be done: `Bash(git push *)`, `Read(.env)` and so on, as Claude Code writes
 //! them. A rule sees what a call says it does, and no further.
 
+mod files;
 mod paths;
 pub(super) mod text;
 
@@ -11,6 +12,7 @@ use reqwest::Url;
 use waja_protocol::PermissionEffect as Effect;
 
 use super::{Word, known_read};
+pub use files::{Kind, Source, find, sources};
 use paths::Places;
 
 /// Where the paths of a rule begin.

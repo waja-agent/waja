@@ -169,8 +169,8 @@ Rules:
 - `claudeFiles: false` counts only in the `config.json` of `paths::global`.
 - An error about a file tells the place of the fault and never a piece of its text.
 
-- [ ] Tests: each file of the table by itself; a project that is not trusted: `deny` holds, `allow` does not; a worktree; the settings of an organization in a temporary folder; `allow` in `~/.claude/settings.json` is not taken and is not told as skipped; `claudeFiles: false` in a trusted project does nothing; broken JSON, a list that is a text, a folder in place of the file, 1 MB and one byte; a file changed between two messages; `"env":{"TOKEN":"made-up-secret"}` in every file and that text in no `Source`, printed with `{:?}`.
-- [ ] Run them, see them fail, implement, gate, commit "Find the permission rules of the user, the project and Claude Code"
+- [x] Tests: each file of the table by itself; a project that is not trusted: `deny` holds, `allow` does not; a worktree; the settings of an organization in a temporary folder; `allow` in `~/.claude/settings.json` is not taken and is not told as skipped; `claudeFiles: false` in a trusted project does nothing; broken JSON, a list that is a text, a folder in place of the file, 1 MB and one byte; a file changed between two messages; `"env":{"TOKEN":"made-up-secret"}` in every file and that text in no `Source`, printed with `{:?}`.
+- [x] Run them, see them fail, implement, gate, commit "Find the permission rules of the user, the project and Claude Code"
 
 ### Task 5: `deny` and `ask` in the gate
 

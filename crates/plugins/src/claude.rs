@@ -1,5 +1,6 @@
 //! Agents of a team that do their work with the Claude Code of the user: the unmodified program that is
-//! installed here, signed in by the user, under the gate of Waja. Waja reads none of its files.
+//! installed here, signed in by the user, under the gate of Waja. Of its files Waja reads the `permissions` of its
+//! settings, see `gate::sources`, and nothing else.
 //!
 //! It is off until the user switches it on. The switch lies in the home alone, as the config of a project
 //! that is trusted could turn it on too.
