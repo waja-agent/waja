@@ -35,6 +35,7 @@ fn providers() -> String {
         url: url.into(),
         key,
         ask_url,
+        sign_in: false,
     };
     let missing = KeyState::Missing;
     encode_query(&Query::Providers(vec![

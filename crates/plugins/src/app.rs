@@ -615,6 +615,7 @@ fn providers(app: &App) -> Result<Vec<ProviderItem>> {
                 url: llm::Secrets::of(app, provider)?.address(),
                 key: key_state(app, provider)?,
                 ask_url: provider.ask.iter().any(|field| field == "url"),
+                sign_in: false,
             })
         })
         .collect()

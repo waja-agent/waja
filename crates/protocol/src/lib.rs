@@ -15,6 +15,7 @@ mod context;
 pub mod keeper;
 mod library;
 mod query;
+mod quota;
 mod room;
 mod sample;
 mod team;
@@ -25,6 +26,7 @@ pub use apps::{AppDetail, AppItem, AppSet, AppState, AppTool, Asks, Level, SignI
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use context::{Held, Piece, PieceText, Share};
 pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, Sketch, SkillDetail, SkillSave, Source};
+pub use quota::{Quota, QuotaState, QuotaWindow};
 pub use room::{
     AgentNow, BoardLine, Doing, LineEnd, LineKind, RoomCause, RoomDetail, RoomItem, RoomNow, RoomOrder, RoomSave,
     RoomTurn, ThreadItem, ThreadState, addressed, mention,

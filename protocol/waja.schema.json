@@ -274,6 +274,7 @@
     },
     "allow": { "type": "string", "enum": ["once", "turn", "no"] },
     "key_state": { "type": "string", "enum": ["set", "missing", "not_needed"] },
+    "quota_state": { "type": "string", "enum": ["ok", "signed_out", "missing", "off", "unreadable"], "description": "Why there are numbers, or none: ok, the user is not signed in, the program is not there, it is switched off, or it was asked and gave none." },
     "hint": {
       "type": "object",
       "required": ["said", "means"],
@@ -636,7 +637,26 @@
               "description": { "type": "string" },
               "url": { "type": "string" },
               "key": { "$ref": "#/$defs/key_state" },
-              "ask_url": { "type": "boolean" } } } } } },
+              "ask_url": { "type": "boolean" },
+              "sign_in": { "type": "boolean", "description": "Whether the user signs in (provider connect <name>) in place of giving a key. Then key says whether they are signed in. Missing: no." } } } } } },
+        { "required": ["quota"], "properties": { "quota": {
+          "description": "The answer to query quota: what is left of the plans of the user, each asked by itself. One that cannot be read says so and holds up no other.",
+          "type": "array", "items": {
+            "type": "object", "required": ["id", "title", "state", "windows"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "state": { "$ref": "#/$defs/quota_state" },
+              "windows": { "type": "array", "items": {
+                "type": "object", "required": ["name", "used"],
+                "properties": {
+                  "name": { "type": "string", "description": "five_hour, week, month, or other." },
+                  "minutes": { "type": "integer", "description": "How long it is, where that is known." },
+                  "used": { "type": "integer", "description": "Percent from 0 to 100, as the provider counts it. Waja never works it out by itself." },
+                  "resets": { "type": "integer", "description": "Unix seconds." } } } },
+              "read": { "type": "integer", "description": "Unix seconds of when the provider told it." },
+              "why": { "type": "string" },
+              "help": { "type": "string", "description": "What the user can do: a command for the terminal, or a page." } } } } } },
         { "required": ["setup"], "properties": { "setup": {
           "type": "object", "required": ["provider", "model", "url", "key", "ready"],
           "properties": {

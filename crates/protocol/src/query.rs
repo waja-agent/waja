@@ -8,7 +8,7 @@ use crate::keeper::Ceiling;
 use serde_json::{Map, Value};
 
 use crate::{
-    AgentDetail, AgentItem, AppDetail, AppItem, Checked, LibraryItem, Member, Object, Piece, PieceText, Plan,
+    AgentDetail, AgentItem, AppDetail, AppItem, Checked, LibraryItem, Member, Object, Piece, PieceText, Plan, Quota,
     RoomDetail, RoomItem, Sample, Share, SkillDetail, SkillItem, StepState, ThreadItem, field, number, parse, put,
     put_some, some_text, text,
 };
@@ -47,6 +47,8 @@ pub enum Query {
     /// The one with the newest line first.
     Rooms(Vec<RoomItem>),
     Room(Box<RoomDetail>),
+    /// What is left of the plans of the user.
+    Quota(Vec<Quota>),
     /// What was asked for is done, and kept.
     Ok {},
     /// A kind this version does not know; its name.
@@ -248,6 +250,8 @@ pub struct ProviderItem {
     pub key: KeyState,
     /// Whether the user gives the address when choosing it.
     pub ask_url: bool,
+    /// Whether the user signs in, in place of giving a key: then `key` says whether they are signed in.
+    pub sign_in: bool,
 }
 
 /// Whether a provider has its key. Never the key.
@@ -298,6 +302,7 @@ const KINDS: &[&str] = &[
     "schedules",
     "rooms",
     "room",
+    "quota",
     "ok",
 ];
 const ITEM_KINDS: &[&str] = &[
@@ -508,6 +513,7 @@ fn provider_item(o: &Object) -> Result<ProviderItem, String> {
         url: text(kind, o, "url")?,
         key: key_state(kind, o, "key")?,
         ask_url: flag(kind, o, "ask_url")?,
+        sign_in: o.get("sign_in").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -581,6 +587,7 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
         "schedules" => Query::Schedules(list(kind, value, schedule_item)?),
         "rooms" => Query::Rooms(list(kind, value, |o| RoomItem::read(kind, o))?),
         "room" => Query::Room(Box::new(RoomDetail::read(kind, object(kind, value)?)?)),
+        "quota" => Query::Quota(list(kind, value, |o| Quota::read(kind, o))?),
         "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
     })
@@ -743,14 +750,18 @@ pub fn encode_query(answer: &Query) -> String {
             providers
                 .iter()
                 .map(|p| {
-                    row(&[
+                    let mut provider = row(&[
                         ("name", p.name.as_str().into()),
                         ("title", p.title.as_str().into()),
                         ("description", p.description.as_str().into()),
                         ("url", p.url.as_str().into()),
                         ("key", key_word(p.key).into()),
                         ("ask_url", p.ask_url.into()),
-                    ])
+                    ]);
+                    if p.sign_in {
+                        provider["sign_in"] = true.into();
+                    }
+                    provider
                 })
                 .collect::<Vec<_>>()
                 .into(),
@@ -800,6 +811,7 @@ pub fn encode_query(answer: &Query) -> String {
         Query::Schedules(items) => ("schedules", items.iter().map(schedule_value).collect()),
         Query::Rooms(rooms) => ("rooms", rooms.iter().map(RoomItem::value).collect()),
         Query::Room(detail) => ("room", detail.value()),
+        Query::Quota(plans) => ("quota", plans.iter().map(Quota::value).collect()),
         Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
     };

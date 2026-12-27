@@ -90,6 +90,7 @@ fn every_enum_value_of_the_schema_has_an_example() {
         "reason",
         "allow",
         "key_state",
+        "quota_state",
         "ceiling",
         "level",
         "sign_in",
@@ -498,6 +499,32 @@ fn an_answer_is_read_into_its_types() {
         Ok(Query::Models(vec!["a".into()], Default::default()))
     );
     assert_eq!(decode_query(r#"{"ok":{"new":1}}"#), Ok(Query::Ok {}));
+}
+
+#[test]
+fn a_quota_tells_what_is_left_and_never_less_than_nothing() {
+    let line = r#"{"quota":[{"id":"x","title":"X","state":"from_the_future","windows":[{"name":"week","used":130}]}]}"#;
+    let Ok(Query::Quota(plans)) = decode_query(line) else {
+        panic!("{line} is a quota");
+    };
+    assert_eq!(plans[0].state, QuotaState::Unknown);
+    let window = &plans[0].windows[0];
+    assert_eq!((window.used, window.left(), window.resets), (100, 0, None));
+}
+
+#[test]
+fn a_provider_is_opened_with_a_key_unless_it_says_that_the_user_signs_in() {
+    let of = |more: &str| {
+        let line = format!(
+            r#"{{"providers":[{{"name":"p","title":"","description":"","url":"","key":"set","ask_url":false{more}}}]}}"#
+        );
+        match decode_query(&line) {
+            Ok(Query::Providers(all)) => all[0].sign_in,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!of(""));
+    assert!(of(r#","sign_in":true"#));
 }
 
 #[test]
