@@ -2,6 +2,7 @@
 //! them. A rule sees what a call says it does, and no further.
 
 mod files;
+mod limits;
 mod order;
 mod paths;
 pub(super) mod text;
@@ -11,22 +12,28 @@ use std::path::{Path, PathBuf};
 
 use regex_lite::Regex;
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use waja_protocol::PermissionEffect as Effect;
 
 use super::{READS, Word, only_reads};
 pub use files::{Kind, Source, find, sources};
+pub(crate) use limits::standing;
+pub use limits::{inherit, limits};
 use paths::Places;
 pub(crate) use verdict::{Hidden, Verdict};
 pub(super) use verdict::{allows, allows_command, verdict};
 
 /// Where the paths of a rule begin.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Anchors {
     /// The folders of work.
     pub work: Vec<PathBuf>,
     /// Where `/x` begins.
     pub source: PathBuf,
     pub home: PathBuf,
+    /// The copies of a project, each with the folder it was made of: what is meant there is meant in the copy too.
+    pub twins: Vec<(PathBuf, PathBuf)>,
 }
 
 /// What a call does, as far as rules can tell.
@@ -426,6 +433,7 @@ mod tests {
             work: vec![WORK.into()],
             source: WORK.into(),
             home: "/home/me".into(),
+            twins: vec![],
         }
     }
 
@@ -557,6 +565,7 @@ mod tests {
             work: vec![folder.clone()],
             source: folder.clone(),
             home: folder.clone(),
+            twins: vec![],
         };
         let rule = Rule::parse("Read(.env)", Effect::Deny, &at).unwrap();
         let covers = |text| {

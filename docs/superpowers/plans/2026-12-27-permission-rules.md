@@ -223,13 +223,13 @@ Rules:
 
 ### Task 7: Workers and what outlives a turn
 
-**Files:** `crates/plugins/src/swarm.rs`, `crates/plugins/src/pipe.rs`, `crates/plugins/src/front.rs`, `crates/ext/src/gate/rules.rs`, `crates/ext/src/gate.rs`, `crates/ext/src/agents.rs`, `crates/ext/src/terminal/host.rs`, tests in `crates/plugins/tests/all/`, `crates/cli/tests/all/`
+**Files:** `crates/plugins/src/swarm.rs`, `crates/plugins/src/pipe.rs`, `crates/plugins/src/front.rs`, `crates/ext/src/gate/rules/limits.rs`, `crates/ext/src/terminal.rs`, `crates/ext/src/gate.rs`, `crates/ext/src/agents.rs`, `crates/ext/src/terminal/host.rs`, tests in `crates/plugins/tests/all/`, `crates/cli/tests/all/`
 
 **Interfaces, produces:**
 
 ```rust
 /// The `ask` and `deny` of this process for a worker in `copy` of the folder `from`: rules as they were written, with their anchors.
-pub fn limits(app: &App, copy: Option<(&Path, &Path)>) -> String;
+pub fn limits(app: &App, copy: Option<(&Path, &Path)>) -> Result<String>;
 /// Takes them in a worker. What cannot be read ends the worker.
 pub fn inherit(app: &App, limits: &str) -> Result<()>;
 /// The policy and the rules in force, for what outlives a turn.
@@ -239,10 +239,12 @@ pub(crate) fn standing(app: &App) -> String;
 Rules:
 - `swarm::worker` passes `limits=<json>` always, also when no front end is served. `pipe 2` takes it beside `approve=` or `permissions=`, once.
 - An anchor in `from` stands for the same place in the copy and for the original.
+- The argument is one word and at most 120 KB. With more rules than that the worker does not start and its caller is told why.
+- A shell without a host is known by `standing` as well: an idle one is replaced in its folder, and one that still runs something gets no answer. Its output can be read.
 - `terminal/host.rs` and `agents::policy` use `standing` in the place of `gate::argument`.
 
-- [ ] Tests: Review Focus 5; a worker of a worker; a worker of a session in the terminal; the `deny` of the host's `permissions` in a worker; `limits=` twice, broken and with an unknown field; a shell in the background does not go on after a `deny` was added, and does after another chat's message; the README's promise that a worker is never freer than its caller, as a table.
-- [ ] Run them, see them fail, implement, gate, commit "Hand permission rules on to workers". Then the review of Tasks 5–7; fix what is real.
+- [x] Tests: Review Focus 5; a worker of a worker; a worker of a session in the terminal; the `deny` of the host's `permissions` in a worker; `limits=` twice, broken and with an unknown field; a shell in the background does not go on after a `deny` was added, and does after another chat's message; the README's promise that a worker is never freer than its caller, as a table.
+- [x] Run them, see them fail, implement, gate, commit "Hand permission rules on to workers". Then the review of Tasks 5–7; fix what is real.
 
 ### Task 8: Tell what holds
 

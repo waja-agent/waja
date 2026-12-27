@@ -3877,6 +3877,167 @@ fn cannot_write_for_a_reader(leader: &[&str], mode: &str, script: Vec<String>, f
     assert_eq!(workers(&machine), [worker_of("developer", within)]);
 }
 
+/// Rules in a file that Git does not know: what they are about is the project, and the copy of it that a worker has.
+#[test]
+fn a_rule_holds_in_the_copy_of_a_worker_and_in_the_project() {
+    use serde_json::json;
+    for git in [false, true] {
+        let machine = Machine::new();
+        let project = project(&machine, git);
+        std::fs::create_dir(project.join(".claude")).unwrap();
+        std::fs::write(project.join(".gitignore"), ".claude\n").unwrap();
+        let rules = json!({"permissions": {"deny": ["Edit(/src/**)"]}});
+        std::fs::write(project.join(".claude/settings.local.json"), rules.to_string()).unwrap();
+        let write = |path: &Path| ("write", json!({"path": path, "content": "from the worker\n"}));
+        let mut script = hand_over("write", write(Path::new("src/a.txt")));
+        for (at, path) in [(2, project.join("src/b.txt")), (3, "other/c.txt".into())] {
+            let (tool, args) = write(&path);
+            script.insert(
+                at,
+                waja_ai_replay::chat_tool_calls(&[("w", tool, &args.to_string())]).body,
+            );
+        }
+        let (url, requests) = scripted(script);
+        let mut front = team_in(&machine, &url, COPIES, &project);
+        assert_eq!(ends(&mut front), None);
+        assert_eq!(front.close().0, Some(0));
+        let requests: Vec<_> = requests.try_iter().collect();
+        for said in [last_message(&requests[2]), last_message(&requests[3])] {
+            let begins = "Refused by the rule Edit(/src/**) in ~/project/.claude/settings.local.json. Nothing ran.";
+            assert!(said.starts_with(begins), "git {git}: {said}");
+        }
+        let said = last_message(&requests[4]);
+        assert!(!said.contains("Refused"), "git {git}: {said}");
+        assert!(!project.join("src").exists(), "git {git}");
+    }
+}
+
+/// Each of the two workers has a copy of the folder of the one that calls it.
+#[test]
+fn the_rules_of_a_session_hold_for_the_worker_of_its_worker() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let project = project(&machine, false);
+    std::fs::create_dir(project.join(".claude")).unwrap();
+    let rules = json!({"permissions": {"deny": ["Edit(/src/**)"]}});
+    std::fs::write(project.join(".claude/settings.json"), rules.to_string()).unwrap();
+    let there = project.join("src/a.txt");
+    let job = r#"{"agent":"นักพัฒนา","task":"go on"}"#;
+    let mut script = hand_over("write", ("terminal", json!({"command": "touch made"})));
+    let write = json!({"path": there, "content": "x"}).to_string();
+    script.insert(2, waja_ai_replay::chat_tool_calls(&[("w", "write", &write)]).body);
+    script.insert(0, waja_ai_replay::chat_tool_calls(&[("d", "delegate", job)]).body);
+    for text in ["1", "PASS"] {
+        script.push(waja_ai_replay::chat_text(text).body);
+    }
+    let (url, requests) = scripted(script);
+    let sent = json!({
+        "defaultMode": "bypassPermissions",
+        "permissions": {"allowAllCommands": true, "deny": ["Bash(touch *)"]},
+    });
+    let header = "อัตโนมัติ นักพัฒนา agents=1 depth=3 budget=3 worktree=required";
+    let mut front = team_with_policy(&machine, &url, header, &project, &format!("permissions={sent}"));
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    for (request, begins) in [
+        (3, "Refused by the rule Bash(touch *) in the settings of the app."),
+        (
+            4,
+            "Refused by the rule Edit(/src/**) in ~/project/.claude/settings.json.",
+        ),
+    ] {
+        let said = last_message(&requests[request]);
+        assert!(said.starts_with(begins), "{said}");
+    }
+    assert!(!there.exists());
+}
+
+/// The functions of a shell were let through by the rules that it was begun under, and a new rule may be about them.
+#[test]
+fn a_shell_with_a_host_goes_on_after_a_message_and_not_after_a_new_rule() {
+    use serde_json::json;
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let machine = Machine::new();
+    let project = project(&machine, false);
+    let commands = ["f() { echo still here; }", "f", "f"];
+    let script = commands.iter().flat_map(|command| {
+        let args = json!({"command": command}).to_string();
+        [
+            chat_tool_calls(&[("c", "terminal", &args)]).body,
+            chat_text("done").body,
+        ]
+    });
+    let (url, requests) = scripted(script.collect());
+    configure(&machine, &url);
+    let config = machine.home().join("config.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    settings["code_mode"] = json!({"snapshots": true});
+    std::fs::write(&config, settings.to_string()).unwrap();
+    let full = json!({"defaultMode": "bypassPermissions", "permissions": {"allowAllCommands": true}});
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2"]));
+    command
+        .arg(format!("permissions={full}"))
+        .current_dir(&project)
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    for id in 1..=commands.len() {
+        if id == commands.len() {
+            std::fs::create_dir(project.join(".claude")).unwrap();
+            let rules = json!({"permissions": {"deny": ["Bash(rm *)"]}});
+            std::fs::write(project.join(".claude/settings.json"), rules.to_string()).unwrap();
+        }
+        front.send(&json!({"message": {"id": id, "text": "go on"}}).to_string());
+        begins(front.next(), Why::Message);
+        assert_eq!(ends(&mut front), None);
+    }
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    let said = |request: usize| last_message(&requests[request]);
+    assert!(said(3).contains("still here"), "{}", said(3));
+    assert!(!said(5).contains("still here"), "{}", said(5));
+}
+
+/// The first protocol asks nothing and has no gate, as a session in a terminal.
+#[test]
+fn a_rule_holds_for_the_worker_of_a_session_without_a_gate() {
+    use serde_json::json;
+    for (effect, says) in [("deny", "Nothing ran"), ("ask", "leave this step to the user")] {
+        let machine = Machine::new();
+        let project = project(&machine, false);
+        std::fs::create_dir(project.join(".claude")).unwrap();
+        let rules = json!({"permissions": {effect: ["Edit(/src/**)"]}});
+        std::fs::write(project.join(".claude/settings.json"), rules.to_string()).unwrap();
+        let there = project.join("src/a.txt");
+        let (url, requests) = scripted(hand_over("write", ("write", json!({"path": there, "content": "x"}))));
+        configure(&machine, &url);
+        let mut command = machine.waja(&os(&["--isolated", "pipe"]));
+        command
+            .current_dir(&project)
+            .env("CUSTOM_API_KEY", "test")
+            .stdin(Stdio::piped());
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let line = json!({"message": format!("@ทีม {COPIES}\nตรวจโปรเจกต์")}).to_string();
+        writeln!(child.stdin.as_mut().unwrap(), "{line}").unwrap();
+        let output = finish(child);
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert!(
+            requests.len() > 2,
+            "{effect}: {}{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+        let said = last_message(&requests[2]);
+        assert!(
+            said.contains("Edit(/src/**)") && said.contains(says),
+            "{effect}: {said}"
+        );
+        assert!(!there.exists(), "{effect}");
+    }
+}
+
 fn hand_over_a_write() -> Vec<String> {
     let write = serde_json::json!({"path":"made","content":"from the worker\n"});
     hand_over("write", ("write", write))

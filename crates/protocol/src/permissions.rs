@@ -63,12 +63,18 @@ pub enum Effect {
 }
 
 impl Effect {
-    fn name(self) -> &'static str {
+    pub const ALL: [Self; 3] = [Self::Allow, Self::Ask, Self::Deny];
+
+    pub fn name(self) -> &'static str {
         match self {
             Self::Allow => "allow",
             Self::Ask => "ask",
             Self::Deny => "deny",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|effect| effect.name() == name)
     }
 }
 
@@ -89,12 +95,7 @@ impl ActionRule {
     /// `None` when it would not do what it says: an action that Waja does not have is no rule.
     pub fn read(value: &Value) -> Option<Self> {
         let (action, resource) = (value["action"].as_str()?, value["resource"].as_str()?);
-        let effect = match value["effect"].as_str()? {
-            "allow" => Effect::Allow,
-            "ask" => Effect::Ask,
-            "deny" => Effect::Deny,
-            _ => return None,
-        };
+        let effect = Effect::parse(value["effect"].as_str()?)?;
         let of_app = action.contains('_') && action != "external_directory";
         let known = ACTIONS.contains(&action) || of_app || action.contains(['*', '?']);
         let prefix = resource.strip_suffix(" *").unwrap_or(resource);
@@ -108,7 +109,7 @@ impl ActionRule {
         })
     }
 
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         json!({"action":self.action,"resource":self.resource,"effect":self.effect.name()})
     }
 }

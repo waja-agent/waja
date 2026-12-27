@@ -13,10 +13,10 @@ use super::{Anchors, Deed, clean, host, in_command, paths};
 /// The rules of one file, in their order.
 #[derive(Clone, Debug)]
 pub(crate) struct Ordered {
-    rules: Vec<ActionRule>,
+    pub(super) rules: Vec<ActionRule>,
     at: Anchors,
     /// Whether commands are left to `gate::shell`, which holds to those of the app.
-    without_shell: bool,
+    pub(super) without_shell: bool,
 }
 
 /// What a rule is compared with: its action, and any of the texts that tell what it is about.
@@ -121,7 +121,10 @@ impl Ordered {
     /// of them is allowed. `alone` leaves out the rules for commands too.
     pub fn of_file(&self, file: &Path, action: &str, alone: bool) -> Option<&ActionRule> {
         let last = |path: &Path| {
-            let texts = self.names(path);
+            let mut texts = self.names(path);
+            for twin in paths::twins(&self.at.twins, path) {
+                texts.extend(self.names(&twin));
+            }
             let about = |rule: &&ActionRule| {
                 (!alone || about_files_alone(rule, action)) && like(&rule.action, action, true) && fits(rule, &texts)
             };

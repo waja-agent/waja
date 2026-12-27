@@ -917,3 +917,241 @@ fn ordered_rules_are_about_every_tool() {
     .unwrap();
     assert!(found.text.starts_with("src/a.txt:1:needle"), "{}", found.text);
 }
+
+// What works for a session, and what goes on after a message.
+
+/// A session in a copy of the folder of this one, held to nothing but what this one hands on.
+fn worker(t: &T, policy: &Option<Permissions>) -> T {
+    let worker = with_box();
+    host(&worker, policy);
+    let limits = gate::limits(&t.app, Some((&worker.app.cwd(), &t.app.cwd()))).unwrap();
+    assert!(!limits.contains(char::is_whitespace), "{limits}");
+    assert!(!limits.contains("made-up"), "{limits}");
+    gate::inherit(&worker.app, &limits).unwrap();
+    worker
+}
+
+#[test]
+fn a_worker_is_never_freer_than_who_it_works_for() {
+    // of each mode the same: what is refused, and what is asked for
+    let becomes = |t: &T, tool: &str, args: &Value| {
+        let (refused, asked) = becomes(t, tool, args.clone());
+        (refused, asked.len())
+    };
+    for (name, policy) in hosts() {
+        let t = with_box();
+        host(&t, &policy);
+        for effect in ["deny", "ask"] {
+            for (rule, tool, args, _) in calls() {
+                claude(&t, json!({effect: [rule]}));
+                let first = worker(&t, &policy);
+                let second = worker(&first, &policy);
+                let here = becomes(&t, tool, &args);
+                assert!(here.0.is_some(), "{name}: {effect} {rule} for {tool}");
+                for (which, worker) in [("first", &first), ("second", &second)] {
+                    let there = becomes(worker, tool, &args);
+                    let words = there
+                        .0
+                        .map(|text| text.replace(&worker.app.user_home().display().to_string(), "~"));
+                    let same = here.0.as_ref().map(|text| text.replace("~/", ""));
+                    let words = words.map(|text| {
+                        let home = t.app.user_home().display().to_string();
+                        text.replace(&format!("{home}/"), "").replace("~/", "")
+                    });
+                    assert_eq!(
+                        (words, there.1),
+                        (same, here.1),
+                        "{name}: {effect} {rule} for {tool}, the {which}"
+                    );
+                }
+                for t in [&first, &second] {
+                    assert!(!made(t, "made"));
+                    chat::end(&t.app).unwrap();
+                }
+            }
+        }
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn a_rule_about_files_is_for_the_copy_and_for_what_it_was_made_of() {
+    let t = with_box();
+    let full = &hosts()[4].1;
+    host(&t, full);
+    let near = t.app.cwd().join(".claude/settings.local.json");
+    with(&near, json!({"deny": ["Edit(/src/**)"], "ask": ["Read(/keys)"]}));
+    own(
+        &t,
+        json!({"rules": [{"action": "edit", "resource": "docs/*", "effect": "deny"}], "allow": ["Edit"]}),
+    );
+    next_message(&t);
+    let first = worker(&t, full);
+    let second = worker(&first, full);
+    for (which, worker) in [("first", &first), ("second", &second)] {
+        for folder in [t.app.cwd(), first.app.cwd(), worker.app.cwd(), PathBuf::new()] {
+            for (name, runs) in [("src/deep/a", false), ("docs/a", false), ("other/a", true)] {
+                let path = folder.join(name);
+                let args = json!({"path": path, "content": "x"});
+                assert_eq!(
+                    becomes(worker, "write", args).0.is_none(),
+                    runs,
+                    "{which}: {}",
+                    path.display()
+                );
+                let command = json!({"command": format!("touch {}", path.display())});
+                assert_eq!(
+                    becomes(worker, "terminal", command).0.is_none(),
+                    runs,
+                    "{which}: {}",
+                    path.display()
+                );
+            }
+            let asked = becomes(worker, "read", json!({"path": folder.join("keys")})).1;
+            assert_eq!(asked.len(), 1, "{which}: {}", folder.display());
+        }
+        // nor does it change the rules of the one it works for
+        let args = json!({"path": near, "content": "{}"});
+        assert_eq!(becomes(worker, "write", args).1.len(), 1, "{which}");
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_none_for_a_worker_either() {
+    let t = with_box();
+    let full = &hosts()[4].1;
+    put(
+        &t.app.cwd().join(".claude/settings.json"),
+        "{\"permissions\": {\"deny\": made-up",
+    );
+    host(&t, full);
+    next_message(&t);
+    let worker = worker(&t, full);
+    assert_eq!(
+        becomes(&worker, "terminal", json!({"command": "touch made"})).1.len(),
+        1
+    );
+    assert_eq!(gate::sources(&worker.app)[0].kind, Kind::Parent);
+}
+
+#[test]
+fn a_worker_takes_only_limits_that_it_understands() {
+    let t = with_box();
+    claude(&t, json!({"deny": ["Bash(touch *)"], "ask": ["Read(a  b)"]}));
+    own(
+        &t,
+        json!({"rules": [{"action": "edit", "resource": "a b", "effect": "ask"}]}),
+    );
+    next_message(&t);
+    let limits = gate::limits(&t.app, None).unwrap();
+    let whole: Value = serde_json::from_str(&limits).unwrap();
+    assert!(whole.to_string().contains("Read(a  b)"), "{whole}");
+    let change = |change: &dyn Fn(&mut Value)| {
+        let mut other = whole.clone();
+        change(&mut other);
+        other.to_string()
+    };
+    for wrong in [
+        String::new(),
+        "made-up".into(),
+        "{}".into(),
+        limits[..limits.len() - 1].into(),
+        change(&|limits| limits["v"] = json!(2)),
+        change(&|limits| limits["more"] = json!("made-up")),
+        change(&|limits| limits["from"][0]["more"] = json!("made-up")),
+        change(&|limits| limits["from"][0]["at"]["more"] = json!("made-up")),
+        change(&|limits| _ = limits["from"][0].as_object_mut().unwrap().remove("broken")),
+        change(&|limits| limits["from"][0]["rules"] = json!([["allow", "Bash"]])),
+        change(&|limits| limits["from"][0]["rules"] = json!([["deny", "MadeUp(x)"]])),
+        change(&|limits| limits["from"][0]["ordered"] = json!([{"action": "edit"}])),
+    ] {
+        let worker = world();
+        let told = gate::inherit(&worker.app, &wrong).unwrap_err().to_string();
+        assert_eq!(told, "The limits of a worker cannot be read", "{wrong}");
+        assert!(gate::sources(&worker.app).is_empty());
+    }
+    // more than one argument can hold
+    let many: Vec<String> = (0..9000).map(|n| format!("Bash(made-up-{n} *)")).collect();
+    claude(&t, json!({"deny": many}));
+    let told = gate::limits(&t.app, None).unwrap_err().to_string();
+    assert_eq!(told, "There are too many permission rules to hand them to a worker");
+}
+
+/// The functions of a shell were let through by the rules that it was begun under, and a new rule may be about them.
+#[test]
+fn a_shell_goes_on_after_a_message_and_not_after_a_new_rule() {
+    let t = with_box();
+    fs::create_dir(t.app.cwd().join("sub")).unwrap();
+    host(&t, &hosts()[4].1);
+    let says = |args: Value| match run(tools::invoke(&t.app, "terminal", object(args))) {
+        Ok(said) => said.text,
+        Err(error) => error.to_string(),
+    };
+    let line = |command: &str| says(json!({"command": command}));
+    line("cd sub; f() { echo still here; }");
+    assert!(line("f").contains("still here"));
+    next_message(&t);
+    assert!(line("f").contains("still here"));
+    // one that runs is left alone, and it is told how it goes
+    let behind = json!({"command": "echo begun; read x; echo got $x", "session": 1, "background": true});
+    says(behind);
+    claude(&t, json!({"deny": ["Bash(rm *)"]}));
+    let gone = line("f; pwd");
+    assert!(!gone.contains("still here") && gone.contains("/sub"), "{gone}");
+    line("f() { echo here again; }");
+    next_message(&t);
+    assert!(line("f").contains("here again"));
+    for args in [
+        json!({"input": "yes", "session": 1}),
+        json!({"command": "pwd", "session": 1}),
+    ] {
+        let told = says(args);
+        assert!(
+            told.starts_with("The permission rules have changed since session 1 began."),
+            "{told}"
+        );
+    }
+    let short = waja_pty::Timers {
+        first: 1.0,
+        between: 1.0,
+        total: 2.0,
+        dialog: 0.2,
+    };
+    waja_ext::terminal::set_times(&t.app, short, short);
+    let told = says(json!({"session": 1}));
+    assert!(told.contains("begun") && !told.contains("got"), "{told}");
+    let anew = says(json!({"command": "pwd", "session": 1, "reset": true}));
+    assert!(
+        anew.ends_with(t.app.cwd().file_name().unwrap().to_str().unwrap()),
+        "{anew}"
+    );
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn a_script_in_the_background_ends_with_a_new_rule() {
+    fn setup(setup: &mut Setup) -> Result<()> {
+        answering(setup)?;
+        crate::workspace::hold_reads(setup)
+    }
+    for changes in [false, true] {
+        let t = start(vec![], json!({"code_mode": {"full": true}}), Some(setup));
+        host(&t, &hosts()[4].1);
+        fs::write(t.app.cwd().join("seed"), "x").unwrap();
+        next_message(&t);
+        let code = "await Bun.file('seed').text(); await Bun.write('late','x'); 1";
+        run(async {
+            let begins = object(json!({"code": code, "background": true}));
+            let begun = tools::invoke(&t.app, "execute", begins).await.unwrap();
+            let begun: Value = serde_json::from_str(&begun.text).unwrap();
+            if changes {
+                own(&t, json!({"deny": ["Bash(rm *)"]}));
+            }
+            let _ = kernel::message(&t.app, "go on").await;
+            fs::write(t.app.cwd().join("seed.ready"), "").unwrap();
+            let _ = tools::invoke(&t.app, "wait", object(json!({"id": begun["id"]}))).await;
+        });
+        assert_eq!(made(&t, "late"), !changes);
+        chat::end(&t.app).unwrap();
+    }
+}

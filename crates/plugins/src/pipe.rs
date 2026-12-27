@@ -151,7 +151,8 @@ fn pipe_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             let mut options = Vec::new();
             for word in words {
                 if word.starts_with("permissions=") {
-                    let (_, suffix) = args.split_at(args.find(word).expect("word from args"));
+                    // where this word stands, and not where one like it stands in another option
+                    let (_, suffix) = args.split_at(word.as_ptr() as usize - args.as_ptr() as usize);
                     options.push(suffix);
                     break;
                 }
@@ -229,7 +230,7 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
     let twice =
         |name: &str, option: &str| Err(Error::Runtime(format!("{name} is given twice, the second is {option}")));
     let mut open = front::Open::default();
-    let (mut agent, mut within) = (None, None);
+    let (mut agent, mut within, mut limits) = (None, None, None);
     for option in options {
         if let Some(given) = option.strip_prefix("member=") {
             crate::swarm::mark_worker(app, given)?;
@@ -245,6 +246,13 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
             if within.replace(ids).is_some() {
                 return twice("within", option);
             }
+            continue;
+        }
+        if let Some(given) = option.strip_prefix("limits=") {
+            if limits.replace(given).is_some() {
+                return Err(Error::Runtime("limits is given twice".into()));
+            }
+            gate::inherit(app, given)?;
             continue;
         }
         if *option == "keeper" {

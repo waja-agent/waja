@@ -15,6 +15,8 @@ pub(super) struct Places {
     below: Vec<(PathBuf, Regex)>,
     /// Whether it is for a rule that allows: letters count as they are, and a link has to lead to such a place too.
     allows: bool,
+    /// See [`Anchors::twins`].
+    twins: Vec<(PathBuf, PathBuf)>,
 }
 
 /// What in a part of a path stands for more than itself.
@@ -81,7 +83,11 @@ impl Places {
                 add(leads, &regex(&steps[named..], false)?);
             }
         }
-        Ok(Places { below, allows })
+        Ok(Places {
+            below,
+            allows,
+            twins: at.twins.clone(),
+        })
     }
 
     /// These files alone, by name and by where they lie, and the folders they are in, but nothing else there.
@@ -97,7 +103,11 @@ impl Places {
                 below.push((path, alone.clone()));
             }
         }
-        Places { below, allows: false }
+        Places {
+            below,
+            allows: false,
+            twins: Vec::new(),
+        }
     }
 
     /// Whether a path is one of them by its name, for one that no link leads away from.
@@ -118,6 +128,10 @@ impl Places {
     }
 
     fn has(&self, path: &Path) -> bool {
+        self.lies(path) || twins(&self.twins, path).any(|path| self.lies(&path))
+    }
+
+    fn lies(&self, path: &Path) -> bool {
         self.below.iter().any(|(from, pattern)| {
             let below = if self.allows {
                 path.strip_prefix(from)
@@ -134,6 +148,12 @@ impl Places {
             below.is_some_and(|below| pattern.is_match(&below))
         })
     }
+}
+
+/// Where a path in a copy lies in what the copy was made of.
+pub(super) fn twins(twins: &[(PathBuf, PathBuf)], path: &Path) -> impl Iterator<Item = PathBuf> {
+    let below = |(copy, from): &(PathBuf, PathBuf)| Some(from.join(path.strip_prefix(copy).ok()?));
+    twins.iter().filter_map(below)
 }
 
 /// A path without `.` and `..`, by its words alone.
@@ -309,6 +329,7 @@ mod tests {
                 work: vec![self.at("home/work")],
                 source: self.at("home/.claude"),
                 home: self.at("home"),
+                twins: vec![],
             };
             Places::new(rule, allows, &anchors).unwrap().have(&self.at(path))
         }
@@ -423,6 +444,7 @@ mod tests {
             work: vec![disk.at("home/work")],
             source: disk.at("home"),
             home: disk.at("home"),
+            twins: vec![],
         };
         for (path, why) in [
             ("", "it names no path"),

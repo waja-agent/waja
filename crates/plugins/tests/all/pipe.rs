@@ -343,6 +343,19 @@ fn pipe_two_opens_nothing_for_an_agent_it_cannot_bind() {
             vec!["agent=lead", "within=lead", "within=analyst"],
             "within is given twice, the second is within=analyst",
         ),
+        (vec!["limits=nonsense"], "The limits of a worker cannot be read"),
+        (vec!["limits="], "The limits of a worker cannot be read"),
+        (
+            vec![
+                "limits={\"v\":1,\"files\":[],\"from\":[]}",
+                "limits={\"v\":1,\"files\":[],\"from\":[]}",
+            ],
+            "limits is given twice",
+        ),
+        (
+            vec!["limits={\"v\":1,\"files\":[],\"from\":[]}", "permissions=nonsense"],
+            "Invalid permission settings",
+        ),
     ] {
         let t = piped(&[&["--isolated", "pipe", "2"][..], &options].concat(), vec![], None);
         assert_eq!(run_closed(&t, &[message]), 1, "{options:?}");

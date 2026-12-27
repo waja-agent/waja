@@ -61,6 +61,8 @@ pub(crate) struct Session {
     /// What was last run here, and when it started.
     command: RefCell<String>,
     since: Cell<Instant>,
+    /// What held when it was begun, see [`gate::standing`].
+    policy: String,
 }
 
 struct State {
@@ -303,14 +305,14 @@ fn run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
     Box::pin(terminal(app, args, false))
 }
 
-/// A new session: a bash in the working folder with the App's environment.
-fn create(app: &App) -> Result<Session> {
+/// A new session: a bash in this folder with the App's environment.
+fn create(app: &App, folder: PathBuf, policy: String) -> Result<Session> {
     let mut spawn = Spawn {
         argv: ["bash", "--noprofile", "--norc", "--noediting"]
             .map(String::from)
             .to_vec(),
         env: app.envs(),
-        cwd: app.cwd(),
+        cwd: folder,
     };
     let capture = checkpoint::Capture::install(app, &mut spawn)?;
     Ok(Session {
@@ -325,6 +327,7 @@ fn create(app: &App) -> Result<Session> {
         job_id: RefCell::new(String::new()),
         command: RefCell::new(String::new()),
         since: Cell::new(Instant::now()),
+        policy,
     })
 }
 
@@ -381,10 +384,30 @@ async fn terminal(app: &App, args: Settings, hosted: bool) -> Result<ToolResult>
         }
         found => found,
     };
+    // One that a host keeps was looked at there.
+    let policy = if hosted { String::new() } else { gate::standing(app) };
+    let mut folder = app.cwd();
+    let found = match found {
+        // Its aliases and functions were let through by other rules, so an idle shell is replaced in its folder.
+        // What still runs there gets no answer, but its output can be read.
+        Some(session) if !waiting && session.policy != policy => {
+            session.shell.absorb();
+            if session.shell.busy() || command.is_empty() {
+                return Err(Error::Runtime(format!(
+                    "The permission rules have changed since session {number} began. Use another session number, or reset it to end what it runs."
+                )));
+            }
+            folder = session.shell.folder().unwrap_or(folder);
+            session.shell.close();
+            state.sessions.borrow_mut().remove(&number);
+            None
+        }
+        found => found,
+    };
     let session = match found {
         Some(session) => session,
         None => {
-            let session = Rc::new(create(app)?);
+            let session = Rc::new(create(app, folder, policy)?);
             state.sessions.borrow_mut().insert(number, session.clone());
             session
         }

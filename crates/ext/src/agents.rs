@@ -369,10 +369,10 @@ pub(crate) fn app_level(app: &App, server: &str, tool: Option<&str>, level: Leve
     }))
 }
 
-/// The policy of a script that outlives its turn: that of the gate, and what the agents were. With
+/// The policy of a script that outlives its turn: that of the gate with the rules in files, and what the agents were. With
 /// another one it does not go on.
 pub(crate) fn policy(app: &App) -> Result<String> {
-    let mut policy = gate::argument(app);
+    let mut policy = gate::standing(app);
     for agent in bound(app)?.all() {
         policy.push(' ');
         policy.push_str(&agent.hash);

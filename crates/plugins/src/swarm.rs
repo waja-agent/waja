@@ -807,6 +807,10 @@ impl Team {
         if !work.within.is_empty() {
             args.push(format!("within={}", work.within.join(",")));
         }
+        // also from a session in a terminal, which asks nothing and is held to its rules all the same
+        let copy = work.copy.as_ref().zip(self.source.as_ref());
+        let copy = copy.map(|(copy, source)| (copy.path.as_path(), source.root()));
+        args.push(format!("limits={}", gate::limits(app, copy)?));
         if front::serving(app) {
             args.push(gate::argument(app));
         }

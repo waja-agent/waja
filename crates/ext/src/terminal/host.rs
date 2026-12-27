@@ -21,7 +21,7 @@ pub(crate) fn enabled(app: &App) -> Result<bool> {
     Ok(tools::job_worker::enabled(app) && !agent::roles::scoped() && tools::snapshots(app)?)
 }
 fn policy(app: &App) -> String {
-    sha256_hex(gate::argument(app).as_bytes())
+    sha256_hex(gate::standing(app).as_bytes())
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
