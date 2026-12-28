@@ -8,7 +8,7 @@ use super::{Quit, Shell};
 use crate::address;
 use crate::chat::{Chat, Slot, Trouble};
 use crate::event::{Effect, Page, Step, Way};
-use crate::port::{AgentOrder, Call, Secret};
+use crate::port::{AgentOrder, Call, RoomEdit, Secret};
 use crate::words;
 
 /// How long to wait before a question that had no answer is asked again, at first and then.
@@ -99,6 +99,10 @@ pub(super) enum Asked {
     SaveRoom,
     DeleteRoom {
         id: String,
+    },
+    EditRoom {
+        id: String,
+        what: RoomEdit,
     },
 }
 
@@ -284,6 +288,14 @@ impl Calls {
 
     pub fn saves_room(&self) -> bool {
         self.0.values().any(|asked| matches!(asked, Asked::SaveRoom))
+    }
+
+    /// The change of what a room has beside its form that is on its way.
+    pub fn edits_room(&self) -> Option<&RoomEdit> {
+        self.0.values().find_map(|asked| match asked {
+            Asked::EditRoom { what, .. } => Some(what),
+            _ => None,
+        })
     }
 
     pub fn deletes_room(&self, room: &str) -> bool {
@@ -492,6 +504,7 @@ impl Shell {
             Asked::Room { id, before } => self.room_told(id, before, result),
             Asked::SaveRoom => self.room_saved(result, way),
             Asked::DeleteRoom { id } => self.room_deleted(id, result, way),
+            Asked::EditRoom { id, what } => self.room_edited(id, what, result, way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),
                 Err(why) if why.starts_with(&format!("The chat {chat} is deleted, but")) => {

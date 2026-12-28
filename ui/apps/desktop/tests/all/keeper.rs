@@ -788,6 +788,7 @@ fn a_keeper_that_runs_rooms_gets_what_is_said_there() {
         thread: None,
         title: None,
         end: None,
+        routine: false,
         on: None,
     };
     let now = RoomNow {

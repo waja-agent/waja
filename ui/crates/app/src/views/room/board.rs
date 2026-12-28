@@ -16,7 +16,7 @@ use crate::swarm::Worker;
 use crate::views::parts::{self, Kind, lines, strong};
 use crate::views::still::Place;
 use crate::views::window::Screen;
-use crate::views::{agents, art, choice, crew, dock, side, talk};
+use crate::views::{agents, art, choice, crew, dock, schedule, side, talk};
 use crate::words;
 
 /// How wide a face beside a line is, and what stays free behind it.
@@ -311,8 +311,12 @@ fn said(s: &Screen, on: &Ground, line: &BoardLine, start: Option<El>) -> El {
         false => bubble.shrink().min_w(0.),
     };
     let said = row().w_frac(talk::SAID).justify_end().items_center().gap(6.);
-    let said = said.children(start).child(bubble);
-    row().w_full().justify_end().child(said).hover_group()
+    let said = row().w_full().justify_end().child(said.children(start).child(bubble));
+    let said = match line.routine {
+        true => col().w_full().items_end().child(schedule::tag(on)).child(said),
+        false => said,
+    };
+    said.hover_group()
 }
 
 /// The face of an agent, and beside it what it says or does.

@@ -2,15 +2,18 @@
 //! command says anything in a room: only an app does.
 
 use futures_util::future::LocalBoxFuture;
+use serde_json::Value;
 use waja_core::{App, ui};
 use waja_ext::schedule;
 use waja_protocol::{Query, RoomDetail, RoomItem, RoomSave, encode_query};
 use waja_util::{Error, Result};
 
-use super::agents::given;
+use super::agents::{as_read, given, noted};
 use crate::rooms::files::{self, Room};
+use crate::rooms::routines;
 
-const USAGE: &str = "It is room save [<id>], which reads {\"name\":…,\"folder\":…,\"agents\":[…],\"lead\":…} on piped input, with title, instructions, look, no_reply, at_once, handoffs, browser, memory and folders as far as they change, or room delete <id>";
+const USAGE: &str = "It is room save [<id>], which reads {\"name\":…,\"folder\":…,\"agents\":[…],\"lead\":…} on piped input, with title, instructions, look, no_reply, at_once, handoffs, browser, memory and folders as far as they change, room keep | forget <id> <key>, room note <id>, room schedule <id>, or room delete <id>";
+const ROUTINE: &str = "It is {\"add\":{\"when\":\"daily 09:00\",\"text\":\"…\",\"to\":[…]}}, or remove with the same, on piped input. Without to it calls the lead";
 /// How many lines of a board are told at once.
 const PAGE: usize = 200;
 
@@ -59,7 +62,19 @@ pub(super) fn detail(app: &App, id: &str, before: u64) -> Result<Query> {
     for line in &mut lines {
         line.on = Some(schedule::clock(line.at));
     }
+    // what cannot be read is told by the command that changes it; the board is there all the same
+    let notes = files::notes(app, &room).and_then(|notes| notes.all());
+    let mut routines = routines::all(app, id).unwrap_or_default();
+    routines.sort_by_key(|routine| routine.next);
+    for routine in &mut routines {
+        routine.on = Some(schedule::clock(routine.next));
+        if let Some(missed) = &mut routine.missed {
+            missed.on = Some(schedule::clock(missed.at));
+        }
+    }
     Ok(Query::Room(Box::new(RoomDetail {
+        notes: notes.unwrap_or_default(),
+        routines,
         item: item(app, id, Ok(room)),
         lines,
         earlier,
@@ -76,12 +91,59 @@ pub(super) fn command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>>
                 delete(app, id)?;
                 return ui::write(app, &encode_query(&Query::Ok {}));
             }
+            ["keep", id, key] => {
+                let room = files::load(app, id)?;
+                files::notes(app, &room)?.keep(key, as_read(app).await?.as_ref())?;
+                return told(app, id);
+            }
+            ["forget", id, key] => {
+                let room = files::load(app, id)?;
+                files::notes(app, &room)?.forget(key, true, as_read(app).await?.as_ref())?;
+                return told(app, id);
+            }
+            ["note", id] => {
+                let (key, value) = noted(app).await?;
+                files::notes(app, &files::load(app, id)?)?.write(key.as_deref(), &value)?;
+                return told(app, id);
+            }
+            ["schedule", id] => {
+                schedule(app, &files::load(app, id)?, &given(app).await?)?;
+                return told(app, id);
+            }
+            // no word is repeated: one of them may be what the user wrote
             _ => return Err(Error::Runtime(USAGE.into())),
         };
         let save = RoomSave::read(&given(app).await?).map_err(Error::Runtime)?;
         let room = files::save(app, id, &save)?;
-        ui::write(app, &encode_query(&detail(app, &room.id, u64::MAX)?))
+        told(app, &room.id)
     })
+}
+
+/// The answer to what changes a room.
+fn told(app: &App, id: &str) -> Result<()> {
+    ui::write(app, &encode_query(&detail(app, id, u64::MAX)?))
+}
+
+/// Sets a message that comes to the board at its time, or takes one back.
+fn schedule(app: &App, room: &Room, given: &Value) -> Result<()> {
+    let wrong = || Error::Runtime(ROUTINE.into());
+    let (adds, given) = match (given.get("add"), given.get("remove")) {
+        (Some(given), None) => (true, given),
+        (None, Some(given)) => (false, given),
+        _ => return Err(wrong()),
+    };
+    let (Some(when), Some(text)) = (given["when"].as_str(), given["text"].as_str()) else {
+        return Err(wrong());
+    };
+    let to: Option<Vec<String>> = match given.get("to") {
+        None => Some(Vec::new()),
+        Some(to) => serde_json::from_value(to.clone()).ok(),
+    };
+    let to = to.ok_or_else(wrong)?;
+    match adds {
+        true => routines::add(app, room, when, text, &to),
+        false => routines::remove(app, room, when, text, &to),
+    }
 }
 
 /// Deletes a room with the chats of its agents and its threads. Nothing is changed while one of them is

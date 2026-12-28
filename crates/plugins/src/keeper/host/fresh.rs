@@ -42,16 +42,21 @@ impl Host {
     /// Refuses a room in which something goes on, in a thread too, or waits for the user.
     fn is_quiet(&mut self, room: &str) -> Result<()> {
         self.runs_room(room)?;
-        let live = self.rooms.runs(room)?;
-        let mut begins = self.rooms.begins.iter();
-        let goes_on = live.talk.goes_on()
-            || live.shortens.is_some()
-            || begins.any(|begin| begin.thread.room.as_deref() == Some(room))
-            || self.chats.values().any(|chat| chat.is_of(room) && !chat.rests());
-        match goes_on {
+        match self.works_in(room) {
             true => Err(wrong(WORKS)),
             false => Ok(()),
         }
+    }
+
+    pub(super) fn works_in(&self, room: &str) -> bool {
+        let live = self.rooms.runs(room);
+        live.is_ok_and(|live| live.talk.goes_on() || live.shortens.is_some())
+            || self
+                .rooms
+                .begins
+                .iter()
+                .any(|begin| begin.thread.room.as_deref() == Some(room))
+            || self.chats.values().any(|chat| chat.is_of(room) && !chat.rests())
     }
 
     fn room_is_another(&mut self, room: &str) {

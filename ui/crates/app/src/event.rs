@@ -4,7 +4,7 @@ use waja_protocol::keeper::{KeeperSettings, ToKeeper};
 use waja_protocol::{Add, AgentSave, Allow, AppSet, RoomSave, SkillSave, ToWaja};
 
 use crate::chat::{From, Slot};
-use crate::port::{AgentOrder, Call, ConnectApp, Incoming, Open, RoomNews, ScheduleOrder, Secret, Tied};
+use crate::port::{AgentOrder, Call, ConnectApp, Incoming, Open, RoomEdit, RoomNews, ScheduleOrder, Secret, Tied};
 use crate::shell::{Background, Places, Settings, Wanted, Whose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +338,15 @@ pub enum Action {
     /// Deletes for good what was said in a room.
     ClearRoom {
         room: String,
+    },
+    /// Reads a room again.
+    LoadRoom {
+        room: String,
+    },
+    /// Changes its memory, or what comes there by itself.
+    EditRoom {
+        room: String,
+        what: RoomEdit,
     },
     /// Gives an agent a task that begins from something that was said. It opens as soon as it is there.
     BeginThread {

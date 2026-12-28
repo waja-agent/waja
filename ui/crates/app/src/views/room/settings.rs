@@ -20,6 +20,8 @@ mod fields;
 mod folders;
 mod history;
 mod members;
+mod notes;
+mod routines;
 
 pub(super) use fields::overlay;
 
@@ -43,6 +45,7 @@ pub(super) struct Settings {
     looks: bool,
     /// For a picture: begins at the end.
     ends: bool,
+    memo: notes::Memo,
     /// The list that is open.
     list: Option<List>,
     /// What the user has changed and is not on its way yet, with the room that it is about.
@@ -68,6 +71,8 @@ enum Sub {
     #[default]
     All,
     Folders,
+    Notes,
+    Routines,
 }
 
 /// The rules that are chosen in a list.
@@ -144,6 +149,7 @@ enum Change {
     NoReply(NoReply),
     AtOnce(u64),
     Handoffs(u64),
+    Memory(bool),
     FolderIn(String),
     FolderOut(String),
 }
@@ -154,6 +160,9 @@ enum Place {
     Look,
     Text(Text),
     Rules,
+    Memory,
+    Notes,
+    Routines,
     Folders,
     Members,
 }
@@ -165,6 +174,7 @@ impl Change {
             Change::In(_) | Change::Out(_) | Change::Lead(_) => Place::Members,
             Change::Look(_) => Place::Look,
             Change::NoReply(_) | Change::AtOnce(_) | Change::Handoffs(_) => Place::Rules,
+            Change::Memory(_) => Place::Memory,
             Change::FolderIn(_) | Change::FolderOut(_) => Place::Folders,
         }
     }
@@ -182,6 +192,7 @@ impl Change {
             Change::NoReply(way) => rules.no_reply = *way,
             Change::AtOnce(many) => rules.at_once = *many,
             Change::Handoffs(many) => rules.handoffs = *many,
+            Change::Memory(is) => rules.memory = *is,
             Change::FolderIn(folder) if rules.folders.len() < RoomRules::FOLDERS && !rules.folders.contains(folder) => {
                 rules.folders.push(folder.clone());
             }
@@ -223,6 +234,11 @@ impl Settings {
         own.map(|(.., why)| why.as_str())
     }
 
+    /// The user tries once more: what was wrong there is not told any more.
+    fn right_again(&mut self, place: Place) {
+        self.wrong.take_if(|(_, at, _)| *at == place);
+    }
+
     /// What is seen when they are opened.
     fn begins(&mut self, adds: bool) {
         (self.page, self.adds, self.looks) = (Sub::All, adds, false);
@@ -243,6 +259,9 @@ impl Screen {
         self.room.settings.begins(what == For::Adds);
         self.shows_room_panel();
         self.act(Action::LoadAgents, tx); // there may be new ones
+        if let Some(room) = self.shell.open_room().map(str::to_owned) {
+            self.act(Action::LoadRoom { room }, tx); // an agent may have written a note
+        }
         let (seen, first) = match what {
             For::All => (None, NAME),
             For::Members => (Some(members::ALL), ADDS),
@@ -269,8 +288,10 @@ impl Screen {
         let from = std::mem::take(&mut self.room.settings.page);
         match from {
             Sub::All => self.closes_room_settings(tx),
-            Sub::Folders if tx.by_keys() => tx.focus_when_shown(folders::ROW, true),
-            Sub::Folders => {}
+            _ if !tx.by_keys() => {}
+            Sub::Folders => tx.focus_when_shown(folders::ROW, true),
+            Sub::Notes => tx.focus_when_shown(notes::ROW, true),
+            Sub::Routines => tx.focus_when_shown(routines::ROW, true),
         }
     }
 
@@ -311,7 +332,7 @@ impl Screen {
 
     fn changes_room(&mut self, room: String, change: Change, tx: &mut Tx) {
         let settings = &mut self.room.settings;
-        settings.wrong.take_if(|(_, place, _)| *place == change.place());
+        settings.right_again(change.place());
         settings.waits.push_back((room, change));
         self.saves_next_change(tx);
     }
@@ -344,6 +365,8 @@ impl Screen {
 
     /// Something has happened: a change may be kept by now, or refused.
     pub(in crate::views) fn room_settings_go_on(&mut self, tx: &mut Tx) {
+        let refused = self.shell.take_room_refusal(false);
+        self.notes_go_on(refused, tx);
         if self.shell.saving_room() {
             return;
         }
@@ -382,6 +405,8 @@ pub(in crate::views) enum Shows {
     /// The faces and colours.
     Looks,
     Folders,
+    Notes,
+    Routines,
     /// What can be done with all that was said.
     History,
 }
@@ -394,6 +419,8 @@ pub(in crate::views) fn opened_at(s: &mut Screen, shows: Shows) {
     match shows {
         Shows::Looks => settings.looks = true,
         Shows::Folders => settings.page = Sub::Folders,
+        Shows::Notes => settings.page = Sub::Notes,
+        Shows::Routines => settings.page = Sub::Routines,
         Shows::History => settings.ends = true,
     }
 }
@@ -430,7 +457,13 @@ pub(in crate::views) fn pane(s: &Screen, look: &Look, alone: bool, touch: bool) 
                 .child(fields::name(s, on, room.item).px(AROUND))
                 .child(fields::title(s, on, room.item).px(AROUND))
                 .child(fields::instructions(s, on, room.item).px(AROUND))
-                .child(fields::rules(s, on, &will_be).child(folders::row(on, &will_be)))
+                .child(
+                    fields::rules(s, on, &will_be)
+                        .child(notes::whether(s, on, &will_be))
+                        .child(notes::row(on, &room))
+                        .child(routines::row(on, &room))
+                        .child(folders::row(on, &will_be)),
+                )
                 .child(rule())
                 .child(members::members(s, on, &room, &will_be, touch))
                 .child(rule())
@@ -442,6 +475,14 @@ pub(in crate::views) fn pane(s: &Screen, look: &Look, alone: bool, touch: bool) 
         Sub::Folders => {
             let body = body.key("room-settings-folders");
             ("โฟลเดอร์ของห้อง", body.child(folders::page(s, on, &will_be)))
+        }
+        Sub::Notes => {
+            let body = body.key("room-settings-notes");
+            ("ความจำของห้อง", body.child(notes::page(s, on, &room, &will_be)))
+        }
+        Sub::Routines => {
+            let body = body.key("room-settings-routines");
+            ("งานตามเวลาของห้อง", body.child(routines::page(s, on, &room)))
         }
     };
     col()

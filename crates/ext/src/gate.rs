@@ -678,7 +678,8 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
         return Ok(false);
     }
     if tool == "room" && crate::chat::meta(app).contains_key(crate::chat::ROOM) {
-        return Ok(false); // it touches nothing but the board, and who is asked has a gate of its own
+        // it touches nothing but the board and the notes that wait for the user, and who is asked has a gate of its own
+        return Ok(false);
     }
     // This tool only collects a reply. Any later tool call still goes through the gate.
     if tool == "ask_user" {

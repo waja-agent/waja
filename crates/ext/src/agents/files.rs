@@ -81,7 +81,7 @@ impl Raw {
     }
 }
 
-pub(super) fn newer(value: &Value) -> bool {
+pub(crate) fn newer(value: &Value) -> bool {
     value["v"].as_f64().is_some_and(|v| v > 1.0)
 }
 
@@ -350,7 +350,7 @@ fn private(folder: &Path) -> Result<()> {
 }
 
 /// As [`write_atomic`], for a file that only the user can read, also when the one there was not so.
-pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     // the new file takes the rights of the old one
     if there(path)?.is_some_and(|found| found.is_file()) {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
@@ -359,7 +359,7 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Where the memory of an agent that is there is kept. An agent of Waja may have no folder yet.
-pub(super) fn memory_file(app: &App, id: &str) -> Result<PathBuf> {
+pub(crate) fn memory_file(app: &App, id: &str) -> Result<PathBuf> {
     let folder = folder(app, id)?;
     check_root(app)?;
     match there(&folder)? {
@@ -371,7 +371,7 @@ pub(super) fn memory_file(app: &App, id: &str) -> Result<PathBuf> {
 }
 
 /// Makes the folder of an agent, for a file of it.
-pub(super) fn private_folder(app: &App, id: &str) -> Result<()> {
+pub(crate) fn private_folder(app: &App, id: &str) -> Result<()> {
     private(&root(app))?;
     private(&folder(app, id)?)
 }

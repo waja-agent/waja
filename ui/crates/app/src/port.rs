@@ -293,6 +293,10 @@ pub enum Call {
     DeleteRoom {
         id: String,
     },
+    EditRoom {
+        id: String,
+        what: RoomEdit,
+    },
 }
 
 impl Call {
@@ -327,6 +331,19 @@ pub struct ConnectApp {
 pub enum ScheduleOrder {
     Add { when: String, text: String },
     Remove { when: String, text: String },
+}
+
+/// What is done to the memory of a room, and to the messages that come there by themselves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomEdit {
+    /// Keeps this note, as the user read it. When it is another one by now nothing is changed.
+    Keep(AgentNote),
+    /// Drops this note, in the same way.
+    Forget(AgentNote),
+    /// Writes a new note; this is its text.
+    Remember(String),
+    /// The message calls these agents, or the one that answers when nobody is called.
+    Schedule { order: ScheduleOrder, to: Vec<String> },
 }
 
 /// A message in a chat of its own, which works in the folder `cwd`.

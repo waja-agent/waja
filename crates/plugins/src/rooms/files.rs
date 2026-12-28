@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use waja_core::config::Settings;
 use waja_core::{App, paths};
 use waja_ext::agents::{AGENT, files as agents};
+use waja_ext::notebook::Notebook;
 use waja_ext::{agent, chat, session};
 use waja_protocol::{BoardLine, LineEnd, LineKind, RoomRules, RoomSave, ThreadItem, ThreadState};
 use waja_util::fs::{append_line, create_private_dir, set_private, write_atomic};
@@ -58,7 +59,7 @@ pub(crate) fn root(app: &App) -> PathBuf {
 }
 
 /// The folder of a room, there or not. No other path comes from an id.
-fn folder(app: &App, id: &str) -> Result<PathBuf> {
+pub(super) fn folder(app: &App, id: &str) -> Result<PathBuf> {
     let valid = (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
     if !valid {
         return Err(unknown(id));
@@ -88,18 +89,29 @@ pub(super) fn private(folder: &Path) -> Result<()> {
 
 // ---- who is in it ----
 
+/// What a file of a room holds, which has at most so many bytes. `None` when it is not there.
+pub(super) fn own(app: &App, id: &str, name: &str, most: u64) -> Result<Option<Vec<u8>>> {
+    let folder = folder(app, id)?;
+    let file = folder.join(name);
+    let found = match fs::symlink_metadata(&file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        found => found.map_err(|error| wrong(format!("{name}: {error}")))?,
+    };
+    if root(app).is_symlink() || folder.is_symlink() || !found.is_file() || found.len() > most {
+        return Err(wrong(format!("{name} is no file of Waja")));
+    }
+    let text = fs::read(&file).map_err(|error| wrong(format!("{name}: {error}")))?;
+    Ok(Some(text))
+}
+
+/// The memory of a room. It is there whether or not its agents may use it.
+pub fn notes<'a>(app: &'a App, room: &'a Room) -> Result<Notebook<'a>> {
+    Ok(Notebook::of_room(app, &folder(app, &room.id)?, &room.id))
+}
+
 /// One that is not there is `Error::Lookup`; one that cannot be used is `Error::Runtime` with why.
 pub fn load(app: &App, id: &str) -> Result<Room> {
-    let folder = folder(app, id)?;
-    let file = folder.join("room.json");
-    let found = match fs::symlink_metadata(&file) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Err(unknown(id)),
-        found => found.map_err(|error| wrong(format!("room.json: {error}")))?,
-    };
-    if root(app).is_symlink() || folder.is_symlink() || !found.is_file() || found.len() > ROOM {
-        return Err(wrong("room.json is no file of Waja"));
-    }
-    let text = fs::read(&file).map_err(|error| wrong(format!("room.json: {error}")))?;
+    let text = own(app, id, "room.json", ROOM)?.ok_or_else(|| unknown(id))?;
     let value: Value = serde_json::from_slice(&text).map_err(|error| wrong(format!("room.json: {error}")))?;
     if value["v"].as_f64().is_some_and(|v| v > 1.0) {
         return Err(wrong("room.json was written by a newer Waja"));

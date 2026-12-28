@@ -116,10 +116,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
             agent::put(sections, "agent", &introduction(&agent));
             // a file that cannot be read stops no chat; the tool and the screens tell of it
             if agent.settings.memory
-                && let Ok(kept) = notes::kept(app, &agent.id)
-                && !kept.is_empty()
+                && let Ok(Some(kept)) = notes::section(app, &agent.id)
             {
-                agent::put(sections, "agent_memory", &tools::memory::section(&kept)?);
+                agent::put(sections, "agent_memory", &kept);
             }
         }
         Ok(())

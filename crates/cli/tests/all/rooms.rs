@@ -21,6 +21,7 @@ use crate::link::*;
 use crate::machine::{LIMIT, Machine, configure, kill, text};
 
 mod fresh;
+mod routines;
 mod rules;
 mod threads;
 

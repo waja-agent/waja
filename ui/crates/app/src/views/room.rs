@@ -363,6 +363,15 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
         .on_press(|s: &mut Screen, tx: &mut Tx| s.toggles_room_settings(tx))
         .build()
         .expanded(s.sees_settings());
+    // a note of an agent waits there for the user
+    let settings = match room.notes_there().0 {
+        waits if waits > 0 && !s.sees_settings() => {
+            let dot = el().absolute(22., 4.).size(7., 7.).radius(3.5).fill(on.wait);
+            let says = format!("{} · {}", lang.text("ความจำ"), lang.waiting_notes(waits as u64));
+            settings.description(says).child(dot)
+        }
+        _ => settings,
+    };
     row()
         .key("head")
         .w_full()

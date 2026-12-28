@@ -1,6 +1,6 @@
 //! The lasting agents: the page that lists them, and how one is called and drawn wherever it is seen.
 mod form;
-mod page;
+pub(super) mod page;
 
 pub use form::Field;
 pub(super) use form::{Form, Go, WAYS, page as form_page};

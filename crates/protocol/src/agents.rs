@@ -282,7 +282,7 @@ pub struct AgentItem {
     pub broken: Option<String>,
 }
 
-/// One note of the memory of an agent.
+/// One note of the memory of an agent or of a room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentNote {
     pub key: String,
@@ -356,8 +356,9 @@ impl AgentItem {
     }
 }
 
-impl AgentDetail {
-    pub(crate) fn read(kind: &str, o: &Object) -> Result<Self, String> {
+impl AgentNote {
+    /// Those in the field `notes`.
+    pub(crate) fn list(kind: &str, o: &Object) -> Result<Vec<Self>, String> {
         let note = |value: &Value| {
             let o = value
                 .as_object()
@@ -371,11 +372,21 @@ impl AgentDetail {
         let notes = field(kind, o, "notes")?
             .as_array()
             .ok_or_else(|| format!("{kind}: field notes must be an array"))?;
+        notes.iter().map(note).collect()
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        json!({"key": self.key, "value": self.value, "waiting": self.waiting})
+    }
+}
+
+impl AgentDetail {
+    pub(crate) fn read(kind: &str, o: &Object) -> Result<Self, String> {
         Ok(Self {
             item: AgentItem::read(kind, o)?,
             instructions: text(kind, o, "instructions")?,
             hash: text(kind, o, "hash")?,
-            notes: notes.iter().map(note).collect::<Result<_, _>>()?,
+            notes: AgentNote::list(kind, o)?,
             chats: number(kind, o, "chats")?,
             schedules: number(kind, o, "schedules")?,
             rooms: some_number(kind, o, "rooms")?.unwrap_or(0),
@@ -391,11 +402,7 @@ impl AgentDetail {
         let mut body = self.item.value();
         body["instructions"] = self.instructions.as_str().into();
         body["hash"] = self.hash.as_str().into();
-        body["notes"] = self
-            .notes
-            .iter()
-            .map(|note| json!({"key": note.key, "value": note.value, "waiting": note.waiting}))
-            .collect();
+        body["notes"] = self.notes.iter().map(AgentNote::value).collect();
         body["chats"] = self.chats.into();
         body["schedules"] = self.schedules.into();
         if self.rooms > 0 {

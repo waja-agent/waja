@@ -6,14 +6,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use waja_protocol::keeper::{Held, ToKeeper};
-use waja_protocol::{AgentNow, BoardLine, LineKind, Query, RoomDetail, RoomItem, RoomNow, RoomSave, addressed};
+use waja_protocol::{
+    AgentNote, AgentNow, BoardLine, LineKind, Query, RoomDetail, RoomItem, RoomNow, RoomRoutine, RoomSave, addressed,
+};
 
 use super::commands::{Asked, Question, done, read};
 use super::{Page, Shell};
 use crate::chat::Chat;
 use crate::event::{Effect, Way};
 use crate::language::Language;
-use crate::port::{Call, RoomNews, RoomsIn};
+use crate::port::{Call, RoomEdit, RoomNews, RoomsIn};
 use crate::words;
 
 /// What was written and is not on the board yet.
@@ -37,6 +39,9 @@ struct Board {
     read: bool,
     /// Lines up to this one may be deleted since: they stay only when they are told again.
     over: Option<u64>,
+    /// Its memory, and what comes there by itself, as they were read last.
+    notes: Vec<AgentNote>,
+    routines: Vec<RoomRoutine>,
     draft: String,
     sent: Option<Sent>,
     note: Option<String>,
@@ -113,6 +118,8 @@ pub(super) struct Rooms {
     saved: Option<String>,
     /// Why a form was not saved.
     unsaved: Option<String>,
+    /// What was not changed beside the form.
+    refusal: Option<RoomRefusal>,
     /// Those that are deleted once nobody runs them.
     deleting: BTreeSet<String>,
     /// Those that are closed so that one of their agents can go.
@@ -138,6 +145,7 @@ impl Default for Rooms {
             open: String::new(),
             saved: None,
             unsaved: None,
+            refusal: None,
             deleting: BTreeSet::new(),
             closing: BTreeSet::new(),
             turning: BTreeSet::new(),
@@ -145,9 +153,21 @@ impl Default for Rooms {
     }
 }
 
+/// What was not done to the memory of a room or to what comes there by itself, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomRefusal {
+    pub room: String,
+    pub what: RoomEdit,
+    pub why: String,
+}
+
 /// A room, for the screens.
 pub struct RoomView<'a> {
     pub item: &'a RoomItem,
+    /// Its memory, what waits for the user first.
+    pub notes: &'a [AgentNote],
+    /// What comes there by itself, the next one first.
+    pub routines: &'a [RoomRoutine],
     pub lines: &'a [BoardLine],
     /// Whether there are lines before these.
     pub earlier: bool,
@@ -169,6 +189,12 @@ pub struct RoomView<'a> {
 }
 
 impl RoomView<'_> {
+    /// How many notes of its agents wait for the user, and how many are kept.
+    pub fn notes_there(&self) -> (usize, usize) {
+        let waits = self.notes.iter().filter(|note| note.waiting).count();
+        (waits, self.notes.len() - waits)
+    }
+
     /// Whether somebody still owes the user an answer and nobody works on it.
     pub fn rests(&self) -> bool {
         self.item.rests && self.now.is_none_or(|now| now.agents.is_empty())
@@ -252,6 +278,8 @@ impl Shell {
         let draft = board.map_or("", |board| board.draft.as_str());
         Some(RoomView {
             item,
+            notes: board.map_or(&[], |board| &board.notes),
+            routines: board.map_or(&[], |board| &board.routines),
             lines: board.map_or(&[], |board| &board.lines),
             earlier: board.is_some_and(|board| board.earlier),
             now: self.room_now(id),
@@ -309,6 +337,18 @@ impl Shell {
         self.rooms.unsaved.take()
     }
 
+    /// The change of the memory of a room, or of what comes there by itself, that is on its way. There is one at
+    /// a time.
+    pub fn edits_room(&self) -> Option<&RoomEdit> {
+        self.calls.edits_room()
+    }
+
+    /// What was not changed there, and why: of its times, or of its memory. It is told once.
+    pub fn take_room_refusal(&mut self, of_times: bool) -> Option<RoomRefusal> {
+        let is_meant = |refusal: &mut RoomRefusal| matches!(refusal.what, RoomEdit::Schedule { .. }) == of_times;
+        self.rooms.refusal.take_if(is_meant)
+    }
+
     fn room_goes(&self, id: &str) -> bool {
         self.rooms.deleting.contains(id) || self.calls.deletes_room(id)
     }
@@ -344,6 +384,24 @@ impl Shell {
         };
         self.calls.forget_room(&id); // the lines of both might not fit together
         self.call_anywhere(Call::Query { what }, Asked::Room { id, before }, way);
+    }
+
+    pub(super) fn load_room(&mut self, id: String, way: &mut Way) {
+        if self.room_item(&id).is_some() && !self.calls.reads_room(&id) {
+            self.read_room(id, None, way);
+        }
+    }
+
+    pub(super) fn edit_room(&mut self, id: String, what: RoomEdit, way: &mut Way) {
+        if self.room_item(&id).is_none() || self.room_goes(&id) || self.edits_room().is_some() {
+            return;
+        }
+        self.rooms.refusal = None;
+        let call = Call::EditRoom {
+            id: id.clone(),
+            what: what.clone(),
+        };
+        self.call_anywhere(call, Asked::EditRoom { id, what }, way);
     }
 
     pub(super) fn read_earlier(&mut self, id: String, way: &mut Way) {
@@ -621,6 +679,14 @@ impl Shell {
         }
         self.settle_rests(&before);
         self.threads_do();
+        // an agent may have written a note, which waits for the user
+        let open = self.open_room().and_then(|id| self.room_item(id));
+        if let Some(id) = open.filter(|item| item.rules.memory).map(|item| item.id.clone())
+            && before.iter().any(|now| now.room == id && !now.agents.is_empty())
+            && self.room_now(&id).is_none_or(|now| now.agents.is_empty())
+        {
+            self.load_room(id, way);
+        }
         let unknown = |now: &RoomNow| self.room_item(&now.room).is_none();
         if self.rooms.now.iter().any(unknown) && !self.calls.asks(Question::Rooms) {
             self.ask(Question::Rooms, way);
@@ -653,8 +719,9 @@ impl Shell {
             return;
         };
         let gap = board.read && line.seq > board.last() + 1;
+        let anew = gap || line.routine; // which comes at another time from now on, or never
         board.add(line);
-        if gap {
+        if anew {
             self.read_room(id.into(), None, way);
         }
     }
@@ -696,12 +763,36 @@ impl Shell {
         } else {
             board.makes_room(&detail);
             (board.read, board.over) = (true, None);
+            (board.notes, board.routines) = (detail.notes, detail.routines);
         }
         detail.lines.into_iter().for_each(|line| board.add(line));
         if before.is_none() {
             board.sent.take_if(|sent| sent.lost); // it would stand there
             self.know_room(detail.item);
             self.lets_threads_go(&id);
+        }
+    }
+
+    /// The answer to a change is the room as it is then.
+    pub(super) fn room_edited(&mut self, id: String, what: RoomEdit, result: Result<String, String>, way: &mut Way) {
+        let sets_a_time = matches!(what, RoomEdit::Schedule { .. });
+        match result {
+            Ok(text) => {
+                self.calls.forget_room(&id); // it may be from before that
+                self.room_told(id, None, Ok(text));
+            }
+            Err(why) => {
+                self.rooms.refusal = Some(RoomRefusal {
+                    room: id.clone(),
+                    what,
+                    why,
+                });
+                self.read_room(id, None, way); // it is not what the user has read
+            }
+        }
+        // one that failed may have changed something all the same
+        if sets_a_time && !matches!(self.rooms.place, RoomsIn::Nowhere(_)) {
+            way.effects.push(Effect::Room(ToKeeper::RoomsChanged {}));
         }
     }
 

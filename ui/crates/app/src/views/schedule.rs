@@ -5,8 +5,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{Color, El, FocusGroupMove, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Dialog, ScrollBar, TextArea, TextAreaMetrics, TextInput};
-use waja_protocol::ScheduleItem;
+use waja_protocol::{Missed, RoomRoutine, ScheduleItem, addressed};
 
+use super::agents;
 use super::chat::folder_dialog;
 use super::parts::{self, Kind, icons, lines, small, strong};
 use super::permissions::mode_name;
@@ -17,7 +18,7 @@ use super::window::Screen;
 use crate::card::tilde;
 use crate::language::Language;
 use crate::look::{self, Ground};
-use crate::port::ScheduleOrder;
+use crate::port::{RoomEdit, RoomsIn, ScheduleOrder};
 use crate::shell::{Action, Whose};
 use crate::words;
 
@@ -41,10 +42,13 @@ pub(super) struct Forms {
 enum Target {
     Chat(String),
     Agent(String),
+    Room(String),
 }
 
 struct Form {
     target: Target,
+    /// The agents of the room that the message calls. None: what it says itself, or who answers there.
+    to: Vec<String>,
     /// The folder of the chat that is made.
     cwd: String,
     text: TextEdit,
@@ -109,6 +113,7 @@ impl Form {
     fn new(target: Target, cwd: String) -> Form {
         Form {
             target,
+            to: vec![],
             cwd,
             text: TextEdit::default(),
             kind: How::Daily,
@@ -199,6 +204,10 @@ impl Screen {
         self.opens_schedule(Target::Agent(id), cwd, tx);
     }
 
+    pub(super) fn schedules_room(&mut self, id: String, tx: &mut Tx) {
+        self.opens_schedule(Target::Room(id), String::new(), tx);
+    }
+
     fn opens_schedule(&mut self, target: Target, cwd: String, tx: &mut Tx) {
         let forms = &mut self.studio.schedule;
         let at = forms.all.iter().position(|form| form.target == target);
@@ -213,6 +222,13 @@ impl Screen {
     pub(super) fn schedule_for(&mut self, agent: &str, text: &str) {
         let cwd = self.shell.settings().folder.clone();
         self.shows_schedule(Form::new(Target::Agent(agent.into()), cwd), text);
+    }
+
+    /// The same for a room.
+    pub(super) fn schedule_for_room(&mut self, room: &str, to: &str, text: &str) {
+        let mut form = Form::new(Target::Room(room.into()), String::new());
+        form.to = vec![to.into()];
+        self.shows_schedule(form, text);
     }
 
     /// The same for the chat that is shown, with a time that is none.
@@ -247,8 +263,24 @@ impl Screen {
         }
     }
 
+    /// Whether the change of a form is on its way, or one that it would have to wait for.
+    fn changes_schedule(&self) -> bool {
+        self.shell.is_scheduling() || self.shell.edits_room().is_some()
+    }
+
+    /// Whom a message for a room calls: those that were chosen, else those that it calls itself.
+    fn routine_calls(&self, room: &str, chosen: &[String], text: &str) -> Vec<String> {
+        let Some(room) = self.shell.room(room).map(|room| room.item) else {
+            return vec![];
+        };
+        match chosen.is_empty() {
+            true => addressed(text, &self.shell.cast(room)),
+            false => chosen.iter().filter(|id| room.agents.contains(id)).cloned().collect(),
+        }
+    }
+
     fn sets_schedule(&mut self, tx: &mut Tx) {
-        if self.shell.is_scheduling() {
+        if self.changes_schedule() {
             return;
         }
         let lang = self.shell.settings().language;
@@ -261,15 +293,25 @@ impl Screen {
         (form.why, form.wrong) = (None, None);
         match form.order() {
             Ok(order) => {
-                let whose = match &form.target {
-                    Target::Chat(id) => Whose::Chat(id.clone()),
-                    Target::Agent(id) => Whose::Agent {
-                        id: id.clone(),
-                        cwd: form.cwd.clone(),
+                let (target, cwd) = (form.target.clone(), form.cwd.clone());
+                let (chosen, text) = (form.to.clone(), form.text.text.clone());
+                self.studio.schedule.sent = Some((target.clone(), true));
+                let action = match target {
+                    Target::Chat(id) => Action::Schedule {
+                        whose: Whose::Chat(id),
+                        order,
                     },
+                    Target::Agent(id) => Action::Schedule {
+                        whose: Whose::Agent { id, cwd },
+                        order,
+                    },
+                    Target::Room(room) => {
+                        let to = self.routine_calls(&room, &chosen, &text);
+                        let what = RoomEdit::Schedule { order, to };
+                        Action::EditRoom { room, what }
+                    }
                 };
-                self.studio.schedule.sent = Some((form.target.clone(), true));
-                self.act(Action::Schedule { whose, order }, tx);
+                self.act(action, tx);
             }
             Err((field, why)) => {
                 form.wrong = Some((field, why));
@@ -281,7 +323,7 @@ impl Screen {
 
     /// Takes one away, from the form or from the page of its agent.
     fn unschedules(&mut self, key: &str, plan: &ScheduleItem, tx: &mut Tx) {
-        if self.shell.is_scheduling() || !self.is_meant(key, tx) {
+        if self.changes_schedule() || !self.is_meant(key, tx) {
             return;
         }
         let forms = &mut self.studio.schedule;
@@ -302,10 +344,26 @@ impl Screen {
         self.act(Action::Schedule { whose, order }, tx);
     }
 
+    /// Takes away one that comes to a room.
+    pub(super) fn unschedules_room(&mut self, room: String, routine: &RoomRoutine, tx: &mut Tx) {
+        if self.changes_schedule() {
+            return;
+        }
+        self.studio.schedule.sent = Some((Target::Room(room.clone()), false));
+        let order = ScheduleOrder::Remove {
+            when: routine.when.clone(),
+            text: routine.text.clone(),
+        };
+        let to = routine.to.clone();
+        let what = RoomEdit::Schedule { order, to };
+        self.act(Action::EditRoom { room, what }, tx);
+    }
+
     /// Something has happened: the change may be made by now, or refused.
     pub(super) fn schedules_go_on(&mut self, tx: &mut Tx) {
         let there = |target: &Target| match target {
             Target::Agent(id) => self.shell.agent(id).is_some(),
+            Target::Room(id) => self.shell.room(id).is_some(),
             Target::Chat(id) => {
                 let here = self.shell.chats().iter().any(|chat| chat.id.as_ref() == Some(id));
                 here || self.shell.list().iter().any(|item| item.id == *id)
@@ -315,15 +373,19 @@ impl Screen {
         let open = forms.form().map(|form| form.target.clone());
         forms.all.retain(|form| there(&form.target));
         forms.open &= forms.all.last().map(|form| &form.target) == open.as_ref();
-        if self.shell.is_scheduling() {
+        if self.changes_schedule() {
             return;
         }
         let Some((target, adds)) = self.studio.schedule.sent.take() else {
             return;
         };
         let lang = self.shell.settings().language;
+        let refused = match &target {
+            Target::Room(_) => self.shell.take_room_refusal(true).map(|refused| refused.why),
+            Target::Chat(_) | Target::Agent(_) => self.shell.take_unscheduled(),
+        };
         let forms = &mut self.studio.schedule;
-        let Some(why) = self.shell.take_unscheduled() else {
+        let Some(why) = refused else {
             if adds {
                 forms.open &= forms.form().is_none_or(|form| form.target != target);
                 forms.all.retain(|form| form.target != target); // the next one begins anew
@@ -331,6 +393,11 @@ impl Screen {
             let done = if adds { words::SCHEDULED } else { words::UNSCHEDULED };
             return tx.announce(lang.text(done).to_owned(), LiveRegion::Polite);
         };
+        if let Target::Room(room) = &target
+            && !adds
+        {
+            return self.routine_stays(room.clone(), &why, tx);
+        }
         let why = parts::honest(lang.text(&why));
         tx.announce(why.clone(), LiveRegion::Assertive);
         let on_page = self.studio.agent.as_ref().map(|id| Target::Agent(id.clone())) == Some(target.clone());
@@ -365,7 +432,7 @@ fn unset(s: &Screen, on: &Ground, begins: &str, plan: &ScheduleItem) -> El {
         .round(&icons::CLOSE)
         .on_press(move |s: &mut Screen, tx: &mut Tx| s.unschedules(&own, &whole, tx))
         .build();
-    let button = if s.shell.is_scheduling() {
+    let button = if s.changes_schedule() {
         button.opacity(0.6)
     } else {
         button
@@ -435,6 +502,7 @@ fn ways<T: Copy + PartialEq + 'static, const N: usize>(
 fn mode(s: &Screen, on: &Ground, target: &Target) -> String {
     let lang = on.lang;
     let mode = match target {
+        Target::Room(_) => return lang.text(words::SCHEDULE_ROOM_MODE).to_owned(),
         Target::Chat(id) => s.shell.round_mode(id),
         Target::Agent(_) => s.shell.new_round_mode(),
     };
@@ -443,16 +511,67 @@ fn mode(s: &Screen, on: &Ground, target: &Target) -> String {
     };
     let says = match target {
         _ if s.shell.sends_alone() => words::SCHEDULE_NOW_MODE,
-        Target::Chat(_) => words::SCHEDULE_MODE,
         Target::Agent(_) => words::SCHEDULE_NEW_MODE,
+        Target::Chat(_) | Target::Room(_) => words::SCHEDULE_MODE,
     };
     format!("{} {}", lang.text(says), mode_name(mode, on))
+}
+
+/// Those that a message for the room may call, each of which is chosen or not.
+fn called(s: &Screen, on: &Ground, room: &str, form: &Form, busy: bool) -> Option<El> {
+    let lang = on.lang;
+    let room = s.shell.room(room)?.item;
+    let one = |id: &String| {
+        let is = form.to.contains(id);
+        let name = agents::who(s, Some(id), id).0.to_string();
+        let own = id.clone();
+        row()
+            .key(format!("schedule-to-{id}"))
+            .role("checkbox")
+            .label(name.clone())
+            .checked(is)
+            .focusable(true)
+            .tab_always(true)
+            .h(32.)
+            .pl(5.)
+            .pr(11.)
+            .gap(7.)
+            .items_center()
+            .radius(16.)
+            .fill(if is { on.said() } else { on.paper })
+            .border(1., if is { on.edge } else { on.line })
+            .hover_fill(on.touched(if is { on.said() } else { on.paper }))
+            .opacity(if busy { 0.6 } else { 1. })
+            .on_press(move |s: &mut Screen| {
+                if let Some(form) = s.studio.schedule.form_mut().filter(|_| !busy) {
+                    match form.to.iter().position(|one| *one == own) {
+                        Some(at) => _ = form.to.remove(at),
+                        None => form.to.push(own.clone()),
+                    }
+                }
+            })
+            .child(agents::face(s, Some(id), id, 22.))
+            .child(small(name, if is { on.ink } else { on.mute }).a11y_hidden())
+    };
+    let none = form.to.iter().all(|id| !room.agents.contains(id));
+    let lead = room.lead.as_deref().filter(|_| none);
+    let hint = lead.map(|id| lines(lang.goes_to_lead(agents::who(s, Some(id), id).0), on.mute));
+    Some(
+        col()
+            .role("group")
+            .label(lang.text("ถึง"))
+            .w_full()
+            .gap(8.)
+            .child(label(on, lang.text("ถึง")))
+            .child(row().w_full().gap(6.).flex_wrap().children(room.agents.iter().map(one)))
+            .children(hint),
+    )
 }
 
 pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let Some(form) = s.studio.schedule.form() else { return };
     let lang = on.lang;
-    let busy = s.shell.is_scheduling();
+    let busy = s.changes_schedule();
     let wrong = |field| {
         let wrong = form.wrong.filter(|(wrong, _)| *wrong == field);
         wrong.map(|(_, why)| lang.text(why))
@@ -541,8 +660,16 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             )
             .child(choose)
     });
+    let to = match &form.target {
+        Target::Room(id) => called(s, on, id, form, busy),
+        Target::Chat(_) | Target::Agent(_) => None,
+    };
     let note = |says: String| lines(says, on.mute).w_full();
-    let alone = s.shell.sends_alone().then(|| {
+    let alone = match &form.target {
+        Target::Room(_) => *s.shell.rooms_in() == RoomsIn::App,
+        Target::Chat(_) | Target::Agent(_) => s.shell.sends_alone(),
+    };
+    let alone = alone.then(|| {
         row()
             .w_full()
             .gap(8.)
@@ -569,11 +696,11 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                     .child(unset(s, on, OWN, plan))
             })
             .collect(),
-        Target::Agent(_) => vec![],
+        Target::Agent(_) | Target::Room(_) => vec![],
     };
     let missed = match &form.target {
         Target::Chat(id) => missed_in(s, lang, id),
-        Target::Agent(_) => None,
+        Target::Agent(_) | Target::Room(_) => None,
     };
     let plans = (!plans.is_empty()).then(|| {
         part()
@@ -623,6 +750,7 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             })),
         )
         .child(at)
+        .children(to)
         .children(folder)
         .child(part().gap(4.).child(note(mode(s, on, &form.target))).children(alone))
         .children(why)
@@ -639,7 +767,7 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let body = still::hears_keys::<Screen>(still::hears::<Screen>(body));
     let title = match form.target {
         Target::Chat(_) => words::SCHEDULE_IT,
-        Target::Agent(_) => words::SCHEDULE_WORK,
+        Target::Agent(_) | Target::Room(_) => words::SCHEDULE_WORK,
     };
     Dialog::new(DIALOG, lang.text(title).to_owned())
         .open(true)
@@ -653,7 +781,7 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         .build(&on.kit, over);
 }
 
-fn first_line(text: &str) -> String {
+pub(super) fn first_line(text: &str) -> String {
     parts::honest(text.trim().lines().next().unwrap_or_default())
 }
 
@@ -710,22 +838,26 @@ pub(super) fn strip(s: &Screen, on: &Ground, id: &str, room: f32) -> Option<El> 
 
 /// Why the last round of a chat did not go out. It is known of the chat, not of one of its messages.
 fn missed_in(s: &Screen, lang: Language, chat: &str) -> Option<String> {
-    s.shell.schedules_of(chat).find_map(|plan| missed(lang, plan))
+    let mut plans = s.shell.schedules_of(chat);
+    plans.find_map(|plan| Some(missed(lang, plan.missed.as_ref()?)))
 }
 
-fn missed(lang: Language, plan: &ScheduleItem) -> Option<String> {
-    let missed = plan.missed.as_ref()?;
+pub(super) fn missed(lang: Language, missed: &Missed) -> String {
     let why = match missed.why.as_str() {
         "terminal" => lang.text(words::MISSED_TERMINAL).to_owned(),
         "late" => lang.text(words::MISSED_LATE).to_owned(),
         why => parts::honest(why),
     };
-    Some(lang.missed(missed.on.as_deref(), &why))
+    lang.missed(missed.on.as_deref(), &why)
 }
 
 /// When it goes out next, as far as `waja` has told it.
 fn next_round(lang: Language, plan: &ScheduleItem) -> Option<String> {
-    let on = plan.on.as_deref()?;
+    next_time(lang, plan.on.as_deref())
+}
+
+pub(super) fn next_time(lang: Language, on: Option<&str>) -> Option<String> {
+    let on = on?;
     Some(format!("{} {}", lang.text(words::NEXT_ROUND), lang.day_and_time(on)))
 }
 
@@ -800,7 +932,7 @@ fn line(s: &Screen, on: &Ground, plan: &ScheduleItem) -> El {
         .flatten()
         .collect();
     let about = about.join(" · ");
-    let missed = missed(lang, plan);
+    let missed = plan.missed.as_ref().map(|missed| self::missed(lang, missed));
     let described = [Some(about.clone()), missed.clone()].into_iter().flatten();
     let chat = plan.chat.clone();
     let words = col()

@@ -15,6 +15,7 @@ pub mod input;
 pub mod library;
 pub mod llm;
 pub mod model;
+pub mod notebook;
 pub mod progress;
 pub mod schedule;
 mod secrets;

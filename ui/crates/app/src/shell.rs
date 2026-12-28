@@ -32,7 +32,7 @@ use fields::Field;
 pub use library::{Added, Check, Wanted};
 pub use market::{AppOrder, AppRefusal, Connecting};
 pub use plans::{CLAUDE, Signing};
-pub use rooms::RoomView;
+pub use rooms::{RoomRefusal, RoomView};
 use schedules::Scheduled;
 pub use schedules::Whose;
 pub use threads::{Stands, ThreadView};
@@ -923,6 +923,8 @@ impl Shell {
             Action::RenewRoom { room } => self.renew_room(room, way),
             Action::CompactRoom { room } => self.compact_room(room, way),
             Action::ClearRoom { room } => self.clear_room(room, way),
+            Action::LoadRoom { room } => self.load_room(room, way),
+            Action::EditRoom { room, what } => self.edit_room(room, what, way),
             Action::BeginThread {
                 from,
                 agent,

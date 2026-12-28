@@ -154,7 +154,23 @@
         "thread": { "type": "string", "description": "The chat of the thread that begins here, or that this is the result of." },
         "title": { "type": "string", "description": "Of the thread that begins here." },
         "end": { "$ref": "#/$defs/line_end" },
+        "routine": { "type": "boolean", "description": "The user has set a time for this message, and it came by itself. Missing: no." },
         "on": { "type": "string", "description": "at as a clock tells it where waja runs, such as 2026-12-27 09:00." } }
+    },
+    "room_routine": {
+      "description": "A message that comes to the board of a room at a set time, as one of the user.",
+      "type": "object", "required": ["when", "text", "next"],
+      "properties": {
+        "when": { "type": "string", "description": "As it was set, such as every 30m." },
+        "text": { "type": "string" },
+        "to": { "type": "array", "items": { "type": "string" }, "description": "The ids of the agents that it calls. Missing: the lead." },
+        "next": { "type": "integer", "description": "Unix seconds of the next time. One that comes once and was missed keeps the time that has passed." },
+        "on": { "type": "string", "description": "next as a clock tells it where waja runs, such as 2026-12-27 09:00." },
+        "missed": { "type": "object", "description": "The last time that was passed over.", "required": ["at", "why"],
+          "properties": {
+            "at": { "type": "integer" },
+            "why": { "type": "string", "description": "late: more than 12 hours had gone by. Anything else is what waja said." },
+            "on": { "type": "string", "description": "at as a clock tells it." } } } }
     },
     "thread_item": {
       "type": "object", "required": ["chat", "title", "agent", "seq", "state"],
@@ -338,7 +354,7 @@
         "key": { "type": "string" }, "value": { "type": "string" },
         "waiting": { "type": "boolean", "description": "The user still has to keep it." } } },
     "agent_note_read": {
-      "description": "What agent keep and agent forget read on piped input: the note as it was shown. They change nothing when it is another one by now. Without input they take the note as it is.",
+      "description": "What agent keep and forget, and room keep and forget, read on piped input: the note as it was shown. They change nothing when it is another one by now. Without input they take the note as it is.",
       "type": "object", "required": ["value", "waiting"],
       "properties": { "value": { "type": "string" }, "waiting": { "type": "boolean" } } },
     "draft_agent_input": {
@@ -843,7 +859,7 @@
           "description": "The answer to query rooms, the one with the newest line first.",
           "type": "array", "items": { "$ref": "#/$defs/room_item" } } } },
         { "required": ["room"], "properties": { "room": {
-          "description": "The answer to query room <id> and to room save: the fields of room_item and the last lines of its board.",
+          "description": "The answer to query room <id> and to room save, keep, forget, note and schedule: the fields of room_item and the last lines of its board.",
           "type": "object", "required": ["id", "name", "folder", "agents", "updated", "last", "rests", "lines", "earlier"],
           "properties": {
             "id": { "type": "string" },
@@ -866,6 +882,8 @@
             "memory": { "type": "boolean", "description": "Whether the agents keep notes of the room. Missing: no." },
             "folders": { "type": "array", "items": { "type": "string" }, "description": "Folders beside its own, at most 8. The agents are told of them. What they may do there is as before." },
             "broken": { "type": "string" },
+            "notes": { "type": "array", "items": { "$ref": "#/$defs/agent_note" }, "description": "The memory of the room, what waits for the user first. Missing: there is none." },
+            "routines": { "type": "array", "items": { "$ref": "#/$defs/room_routine" }, "description": "The next one first. Missing: there is none." },
             "lines": { "type": "array", "items": { "$ref": "#/$defs/board_line" } },
             "earlier": { "type": "boolean", "description": "Whether there are lines before these: query room <id> before=<seq> gives them." } } } } },
         { "required": ["ok"], "properties": { "ok": { "type": "object" } } }

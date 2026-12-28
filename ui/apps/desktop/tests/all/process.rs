@@ -4,7 +4,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use waja_app::port::{AgentOrder, Call, ConnectApp, Incoming, Link, NewSchedule, Open, Port, ScheduleOrder, Secret};
+use waja_app::port::{
+    AgentOrder, Call, ConnectApp, Incoming, Link, NewSchedule, Open, Port, RoomEdit, ScheduleOrder, Secret,
+};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
@@ -1154,10 +1156,51 @@ fn what_is_done_with_rooms_goes_over_the_input() {
         save: save.clone(),
     };
     let id = Some("abc".to_string());
-    let forms: [(Call, &[&str], &str); 3] = [
+    let edit = |what| Call::EditRoom { id: "abc".into(), what };
+    let note = |value: &str, waiting| AgentNote {
+        key: "n1".into(),
+        value: value.into(),
+        waiting,
+    };
+    let (when, text) = ("daily 09:30".to_string(), "Sum up,\n\"all\"".to_string());
+    let add = ScheduleOrder::Add {
+        when: when.clone(),
+        text: text.clone(),
+    };
+    let remove = ScheduleOrder::Remove { when, text };
+    let time = |order, to: &[&str]| {
+        let to = to.iter().map(|id| id.to_string()).collect();
+        edit(RoomEdit::Schedule { order, to })
+    };
+    let forms: [(Call, &[&str], &str); 8] = [
         (new, &["room", "save"], form),
         (Call::SaveRoom { id, save }, &["room", "save", "abc"], form),
         (Call::DeleteRoom { id: "abc".into() }, &["room", "delete", "abc"], ""),
+        (
+            edit(RoomEdit::Keep(note("It is \"day\" 28", true))),
+            &["room", "keep", "abc", "n1"],
+            "{\"value\":\"It is \\\"day\\\" 28\",\"waiting\":true}\n",
+        ),
+        (
+            edit(RoomEdit::Forget(note("Tea", false))),
+            &["room", "forget", "abc", "n1"],
+            "{\"value\":\"Tea\",\"waiting\":false}\n",
+        ),
+        (
+            edit(RoomEdit::Remember("Tea,\nnot coffee".into())),
+            &["room", "note", "abc"],
+            "{\"value\":\"Tea,\\nnot coffee\"}\n",
+        ),
+        (
+            time(add, &["ben"]),
+            &["room", "schedule", "abc"],
+            "{\"add\":{\"when\":\"daily 09:30\",\"text\":\"Sum up,\\n\\\"all\\\"\",\"to\":[\"ben\"]}}\n",
+        ),
+        (
+            time(remove, &[]),
+            &["room", "schedule", "abc"],
+            "{\"remove\":{\"when\":\"daily 09:30\",\"text\":\"Sum up,\\n\\\"all\\\"\",\"to\":[]}}\n",
+        ),
     ];
     goes_out(&processes, &folder, forms);
 }

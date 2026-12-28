@@ -419,6 +419,90 @@ fn thread(replies: Vec<Reply>) -> Member {
     Member { chat, ..m }
 }
 
+/// The user turns the memory of the room on or off.
+fn remembers(m: &Member, memory: bool) {
+    let folder = m.t.app.cwd().display().to_string();
+    let mut save = form(&["researcher", "analyst", "designer"], &folder);
+    save.rules.memory = Some(memory);
+    files::save(&m.t.app, Some(&m.room), &save).unwrap();
+}
+
+#[test]
+fn a_note_of_an_agent_is_in_no_prompt_before_the_user_keeps_it() {
+    let notes = json!({"action": "note", "key": "units", "text": "หน่วยเป็นพันบาท"});
+    let secret = json!({"action": "note", "key": "door", "text": "password=hunter2"});
+    let m = member(vec![
+        room(notes.clone()),
+        chat_text("แรก"),
+        room(notes.clone()),
+        room(secret),
+        chat_text("สอง"),
+        chat_text("สาม"),
+        chat_text("สี่"),
+    ]);
+    let kept = || files::load(&m.t.app, &m.room).unwrap();
+    let got = |request: usize| bodies(&m.t)[request]["messages"].to_string();
+    let offers = |request: usize| bodies(&m.t)[request]["tools"].to_string().contains("\"note\"");
+    m.board(vec![says("หนึ่ง")]);
+    front(&m.t, async |wire| {
+        wire.say(&ToWaja::Room(called("หนึ่ง")));
+        wire.ends(1).await;
+        // it is off as long as the user has not turned it on
+        assert!(
+            !offers(0)
+                && asked(&m.t, 1)
+                    .to_string()
+                    .contains("turned the memory of this room off")
+        );
+        remembers(&m, true);
+        wire.say(&ToWaja::Room(called("หนึ่ง")));
+        wire.ends(2).await;
+        assert!(offers(2) && asked(&m.t, 3).to_string().contains("The user decides"));
+        assert!(asked(&m.t, 4).to_string().contains("Error"), "a secret is no note");
+        assert!(!got(4).contains("room_memory"));
+        let room = kept();
+        let notes = files::notes(&m.t.app, &room).unwrap();
+        assert_eq!(notes.all().unwrap().len(), 1);
+        notes.keep("units", None).unwrap();
+        wire.say(&ToWaja::Room(called("หนึ่ง")));
+        wire.ends(3).await;
+        assert!(got(5).contains("The <room_memory> section of your system prompt changed"));
+        remembers(&m, false);
+        wire.say(&ToWaja::Room(called("หนึ่ง")));
+        wire.ends(4).await;
+        assert!(!offers(6) && got(6).contains("The <room_memory> section of your system prompt no longer applies"));
+        // the notes are there all the same
+        assert_eq!(files::notes(&m.t.app, &kept()).unwrap().all().unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn a_thread_knows_what_the_room_remembers_and_no_other_chat_does() {
+    for in_room in [true, false] {
+        let m = thread(vec![chat_text("เสร็จ")]);
+        remembers(&m, true);
+        let room = files::load(&m.t.app, &m.room).unwrap();
+        let notes = files::notes(&m.t.app, &room).unwrap();
+        notes.write(Some("units"), "หน่วยเป็นพันบาท").unwrap();
+        front(&m.t, async |wire| {
+            if !in_room {
+                chat::new(&m.t.app, "").unwrap();
+                wire.say(&message(1, "ทำ", &[]));
+            } else {
+                wire.say(&ToWaja::Room(RoomTurn {
+                    cause: RoomCause::Thread,
+                    about: vec![],
+                    upto: 0,
+                    ..called("ทำ")
+                }));
+            }
+            wire.ends(1).await;
+        });
+        let system = bodies(&m.t)[0]["messages"][0]["content"].to_string();
+        assert_eq!(system.contains("หน่วยเป็นพันบาท"), in_room);
+    }
+}
+
 #[test]
 fn a_thread_gets_its_task_and_the_quote_and_nothing_else() {
     let m = thread(vec![chat_text("a"), chat_text("b")]);

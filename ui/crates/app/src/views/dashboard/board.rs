@@ -54,6 +54,7 @@ pub(super) fn handed(run: &Run) -> Vec<BoardLine> {
         thread: None,
         title: None,
         end,
+        routine: false,
         on: None,
     };
     let mut all = vec![];

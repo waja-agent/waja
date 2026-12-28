@@ -31,7 +31,7 @@ pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, Sketc
 pub use quota::{Quota, QuotaState, QuotaWindow};
 pub use room::{
     AgentNow, BoardLine, Doing, LineEnd, LineKind, NoReply, RoomBrowser, RoomCause, RoomChange, RoomDetail, RoomItem,
-    RoomNow, RoomOrder, RoomRules, RoomSave, RoomTurn, ThreadItem, ThreadState, addressed, mention,
+    RoomNow, RoomOrder, RoomRoutine, RoomRules, RoomSave, RoomTurn, ThreadItem, ThreadState, addressed, mention,
 };
 pub use rule_file::{RuleFile, RuleKind, SkippedRule};
 pub use sample::Sample;

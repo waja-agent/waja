@@ -18,10 +18,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use waja_app::port::{AgentOrder, Call, ConnectApp, Done, Incoming, Link, Open, Port, ScheduleOrder, Secret, Sink};
+use waja_app::port::{
+    AgentOrder, Call, ConnectApp, Done, Incoming, Link, Open, Port, RoomEdit, ScheduleOrder, Secret, Sink,
+};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
-use waja_protocol::{ToWaja, decode_from, encode_to};
+use waja_protocol::{AgentNote, ToWaja, decode_from, encode_to};
 
 /// What `waja` answers to `pipe --check`: the protocol this app speaks.
 const SPEAKS: &str = "waja pipe 2";
@@ -317,12 +319,9 @@ impl Processes {
             Call::Agent {
                 what: AgentOrder::Keep(note) | AgentOrder::Forget(note),
                 ..
-            } => Some(serde_json::json!({"value": note.value, "waiting": note.waiting}).to_string()),
+            } => Some(as_read(note)),
             Call::Schedule { order, .. } => {
-                let (what, when, text) = match order {
-                    ScheduleOrder::Add { when, text } => ("add", when, text),
-                    ScheduleOrder::Remove { when, text } => ("remove", when, text),
-                };
+                let (what, when, text) = changed(order);
                 Some(serde_json::json!({what: {"when": when, "text": text}}).to_string())
             }
             Call::ScheduleAgent { order, .. } => {
@@ -336,6 +335,14 @@ impl Processes {
             Call::AddPackage { add, .. } => Some(add.value().to_string()),
             Call::SaveSkill { save, .. } => Some(save.value().to_string()),
             Call::SaveRoom { save, .. } => Some(save.value().to_string()),
+            Call::EditRoom { what, .. } => Some(match what {
+                RoomEdit::Keep(note) | RoomEdit::Forget(note) => as_read(note),
+                RoomEdit::Remember(value) => serde_json::json!({"value": value}).to_string(),
+                RoomEdit::Schedule { order, to } => {
+                    let (what, when, text) = changed(order);
+                    serde_json::json!({what: {"when": when, "text": text, "to": to}}).to_string()
+                }
+            }),
             _ => None,
         };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
@@ -394,6 +401,15 @@ impl Processes {
                 (args, json.as_deref())
             }
             Call::DeleteRoom { id } => (vec!["room", "delete", id], None),
+            Call::EditRoom { id, what } => {
+                let args = match what {
+                    RoomEdit::Keep(note) => vec!["room", "keep", id, &note.key],
+                    RoomEdit::Forget(note) => vec!["room", "forget", id, &note.key],
+                    RoomEdit::Remember(_) => vec!["room", "note", id],
+                    RoomEdit::Schedule { .. } => vec!["room", "schedule", id],
+                };
+                (args, json.as_deref())
+            }
         };
         self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
     }
@@ -843,5 +859,18 @@ impl Lines {
         }
         self.line.clear();
         self.dropped = false;
+    }
+}
+
+/// A note as the user read it, which it still has to be.
+fn as_read(note: &AgentNote) -> String {
+    serde_json::json!({"value": note.value, "waiting": note.waiting}).to_string()
+}
+
+/// What becomes of a message that is sent by itself, when it is sent, and what it says.
+fn changed(order: &ScheduleOrder) -> (&'static str, &str, &str) {
+    match order {
+        ScheduleOrder::Add { when, text } => ("add", when, text),
+        ScheduleOrder::Remove { when, text } => ("remove", when, text),
     }
 }

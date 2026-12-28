@@ -97,7 +97,7 @@ pub struct ScheduleItem {
 }
 
 /// The last time that was passed over.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missed {
     pub at: i64,
     /// `terminal`, `late`, or what waja said.
@@ -374,6 +374,29 @@ fn chat_item(o: &Object) -> Result<ChatItem, String> {
     })
 }
 
+impl Missed {
+    /// The one in the field `missed`.
+    pub(crate) fn some(kind: &str, o: &Object) -> Result<Option<Self>, String> {
+        let Some(missed) = o.get("missed") else {
+            return Ok(None);
+        };
+        let o = object(kind, missed)?;
+        Ok(Some(Self {
+            at: time(kind, o, "at")?,
+            why: text(kind, o, "why")?,
+            on: some_text(kind, o, "on")?,
+        }))
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        let mut o = Object::new();
+        put(&mut o, "at", self.at);
+        put(&mut o, "why", self.why.as_str());
+        put_some(&mut o, "on", &self.on);
+        Value::Object(o)
+    }
+}
+
 fn schedule_item(o: &Object) -> Result<ScheduleItem, String> {
     let kind = "schedules";
     let part = |name: &str| o.get(name).map(|part| object(kind, part)).transpose();
@@ -386,14 +409,7 @@ fn schedule_item(o: &Object) -> Result<ScheduleItem, String> {
         text: text(kind, o, "text")?,
         next: time(kind, o, "next")?,
         on: some_text(kind, o, "on")?,
-        missed: match part("missed")? {
-            Some(o) => Some(Missed {
-                at: time(kind, o, "at")?,
-                why: text(kind, o, "why")?,
-                on: some_text(kind, o, "on")?,
-            }),
-            None => None,
-        },
+        missed: Missed::some(kind, o)?,
         last: match part("last")? {
             Some(o) => Some(LastRound {
                 at: time(kind, o, "at")?,
@@ -414,13 +430,7 @@ fn schedule_value(item: &ScheduleItem) -> Value {
     put(&mut o, "text", item.text.as_str());
     put(&mut o, "next", item.next);
     put_some(&mut o, "on", &item.on);
-    if let Some(missed) = &item.missed {
-        let mut told = Object::new();
-        put(&mut told, "at", missed.at);
-        put(&mut told, "why", missed.why.as_str());
-        put_some(&mut told, "on", &missed.on);
-        put(&mut o, "missed", told);
-    }
+    put_some(&mut o, "missed", &item.missed.as_ref().map(Missed::value));
     if let Some(last) = &item.last {
         put(
             &mut o,

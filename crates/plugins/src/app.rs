@@ -142,11 +142,24 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "room",
-            description: "Change a room: room save [<id>], which reads {\"name\":…,\"folder\":…,\"agents\":[…],\"lead\":…} on piped input, or room delete <id>",
+            description: "Change a room: room save [<id>], which reads {\"name\":…,\"folder\":…,\"agents\":[…],\"lead\":…} on piped input, room keep | forget <id> <key>, room note <id>, room schedule <id>, or room delete <id>",
             run: rooms::command,
             aliases: &[],
             options: &[
                 ("save", "Save a form as a new room, or as the room <id>"),
+                (
+                    "keep",
+                    "Keep a note of an agent of the room that waits: keep <id> <key>, with the same input as agent keep",
+                ),
+                ("forget", "Drop a note: forget <id> <key>, with the same input as keep"),
+                (
+                    "note",
+                    "Write a note of the memory of a room: {\"key\":…,\"value\":…} on piped input",
+                ),
+                (
+                    "schedule",
+                    "Set a message that comes to the board by itself: {\"add\":{\"when\":…,\"text\":…,\"to\":[…]}} on piped input, or remove with the same",
+                ),
                 (
                     "delete",
                     "Delete a room with the chats of its agents; the files in its folder stay",

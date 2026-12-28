@@ -144,7 +144,7 @@ fn json_line(line: &str) -> Result<Value> {
 }
 
 /// The note as a front end showed it, on the input. `None` where nobody gives one, as in a terminal.
-async fn as_read(app: &App) -> Result<Option<notes::Read>> {
+pub(super) async fn as_read(app: &App) -> Result<Option<notes::Read>> {
     if super::input_taken(app) || app.stdin().is_tty() {
         return Ok(None);
     }
@@ -171,18 +171,21 @@ async fn save(app: &App, id: Option<&str>) -> Result<()> {
 }
 
 async fn remember(app: &App, id: &str) -> Result<()> {
-    let input = json_line(&line(app).await?)?;
+    let (key, value) = noted(app).await?;
+    notes::write(app, id, key.as_deref(), &value)
+}
+
+/// A note that the user writes: its key, if it has one, and its text.
+pub(super) async fn noted(app: &App) -> Result<(Option<String>, String)> {
+    let input = given(app).await?;
     // a key that is no text is refused, not taken for none, which would make a new note
-    let (key, value) = match (input.get("key"), input.get("value").and_then(Value::as_str)) {
-        (None, Some(value)) => (None, value),
-        (Some(Value::String(key)), Some(value)) => (Some(key.as_str()), value),
-        _ => {
-            return Err(Error::Runtime(
-                "A note has a value and may have a key, both texts".into(),
-            ));
-        }
-    };
-    notes::write(app, id, key, value)
+    match (input.get("key"), input.get("value").and_then(Value::as_str)) {
+        (None, Some(value)) => Ok((None, value.into())),
+        (Some(Value::String(key)), Some(value)) => Ok((Some(key.clone()), value.into())),
+        _ => Err(Error::Runtime(
+            "A note has a value and may have a key, both texts".into(),
+        )),
+    }
 }
 
 /// Deletes an agent with its memory and the schedules of its chats, and takes it out of its rooms. The

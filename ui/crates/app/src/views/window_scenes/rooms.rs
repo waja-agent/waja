@@ -2,8 +2,8 @@
 
 use waja_protocol::keeper::Held;
 use waja_protocol::{
-    AgentNow, BoardLine, ChatItem, Doing, LineEnd, LineKind, NoReply, Query, RoomDetail, RoomItem, RoomNow, RoomRules,
-    ThreadItem, ThreadState, encode_query,
+    AgentNote, AgentNow, BoardLine, ChatItem, Doing, LineEnd, LineKind, Missed, NoReply, Query, RoomDetail, RoomItem,
+    RoomNow, RoomRoutine, RoomRules, ThreadItem, ThreadState, encode_query,
 };
 
 use super::{
@@ -41,6 +41,7 @@ fn line(seq: u64, clock: &str, from: Option<&str>, to: &[&str], kind: LineKind, 
         thread: None,
         title: None,
         end: None,
+        routine: false,
         on: Some(format!("2026-12-26 {clock}")),
     }
 }
@@ -129,12 +130,18 @@ impl Play<'_> {
 
     /// Opens a room, on whose board these lines stand.
     fn opens(&mut self, item: &RoomItem, lines: Vec<BoardLine>) {
-        let asks = self.act(Action::OpenRoom { room: item.id.clone() });
-        let detail = RoomDetail {
+        self.opens_with(RoomDetail {
             item: item.clone(),
+            notes: vec![],
+            routines: vec![],
             lines,
             earlier: false,
-        };
+        });
+    }
+
+    fn opens_with(&mut self, detail: RoomDetail) {
+        let item = detail.item.clone();
+        let asks = self.act(Action::OpenRoom { room: item.id.clone() });
         let detail = encode_query(&Query::Room(Box::new(detail)));
         self.answer(&asks, &format!("room {}", item.id), &detail);
         let last = self.s.shell.room(&item.id).map_or(0, |room| room.item.last);
@@ -327,6 +334,79 @@ pub fn clears(s: &mut Screen) {
     let (mut p, sales) = with_rooms(s);
     p.opens(&sales, talk());
     p.s.sure = Some(Sure::ClearRoom { id: "r1".into() });
+}
+
+/// What the room remembers, or what comes there by itself: one such message is on its board.
+pub fn remembers(s: &mut Screen, shows: Shows) {
+    room::settings::opened_at(by_itself(s), shows);
+}
+
+/// The form in which a time is set for a room.
+pub fn schedule(s: &mut Screen) {
+    let s = by_itself(s);
+    room::settings::opened_at(s, Shows::Routines);
+    s.schedule_for_room("r1", "analyst", "เทียบยอดเมื่อวานกับเป้า แล้วบอกสาขาที่ต่ำกว่าเป้า");
+}
+
+fn by_itself(s: &mut Screen) -> &mut Screen {
+    let (mut p, sales) = with_rooms(s);
+    let mut lines = talk();
+    let text = "สรุปยอดเมื่อวาน 3 บรรทัด";
+    lines.push(BoardLine {
+        routine: true,
+        ..line(6, "09:30", None, &["researcher"], LineKind::Message, text)
+    });
+    let answer = "ยอดรวม 1.24 ล้านบาท ต่ำกว่าวันก่อน 3% สาขาบางนายังขายดีที่สุด";
+    lines.push(line(7, "09:31", Some("researcher"), &[], LineKind::Reply, answer));
+    let note = |key: &str, value: &str, waiting| AgentNote {
+        key: key.into(),
+        value: value.into(),
+        waiting,
+    };
+    let comes = |when: &str, text: &str, to: &[&str], on: &str| RoomRoutine {
+        when: when.into(),
+        text: text.into(),
+        to: to.iter().map(|id| (*id).to_owned()).collect(),
+        next: 1_800_000_000,
+        on: Some(on.into()),
+        missed: None,
+    };
+    let missed = Missed {
+        at: 1_799_000_000,
+        why: "late".into(),
+        on: Some("2026-12-25 18:00".into()),
+    };
+    let rules = RoomRules {
+        memory: true,
+        ..RoomRules::default()
+    };
+    p.opens_with(RoomDetail {
+        item: RoomItem {
+            last: 7,
+            rules,
+            ..sales
+        },
+        notes: vec![
+            note("returns", "ยอดสุทธิคือยอดขายหักรายการใน คืนสินค้า.csv", true),
+            note("units", "ตัวเลขในรายงานเป็นพันบาท", false),
+            note("fiscal", "ปีบัญชีเริ่มเดือนเมษายน", false),
+        ],
+        routines: vec![
+            comes("daily 09:30", text, &[], "2026-12-27 09:30"),
+            RoomRoutine {
+                missed: Some(missed),
+                ..comes(
+                    "daily 18:00",
+                    "ตรวจว่าไฟล์ยอดขายของวันนี้ครบทุกสาขา",
+                    &["analyst"],
+                    "2026-12-27 18:00",
+                )
+            },
+        ],
+        lines,
+        earlier: false,
+    });
+    p.s
 }
 
 /// The room, for which the user has set something.

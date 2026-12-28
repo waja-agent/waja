@@ -34,6 +34,7 @@ use rooms::{Part, Rooms};
 
 mod fresh;
 mod rooms;
+mod routines;
 mod threads;
 
 /// The most bytes that wait for an app. One that takes nothing any more is not there.
@@ -802,18 +803,31 @@ impl Host {
 
     // ---- the rounds ----
 
-    /// Whether rounds go out. One that is to make room for the next keeper leaves them to that, unless it has to
-    /// stay: a chat may wait for its user for days.
+    /// Whether what has a set time goes out. One that is to make room for the next keeper leaves that to it, unless
+    /// it has to stay: a chat may wait for its user for days.
     fn begins(&self) -> bool {
         let stays = |chat: &Chat| !chat.awaits && (chat.log.busy() || chat.runs);
-        self.duty == Duty::All && !self.ends && (!self.retires || self.chats.values().any(stays))
+        !self.ends && (!self.retires || self.chats.values().any(stays))
     }
 
-    /// Reads what the chats have to send, opens those whose time comes, and tells those whose time has come.
+    /// Reads what the rooms and the chats have to send.
     fn rounds(&mut self, now: Instant) {
         let app = self.app.clone();
         let time = app.now();
-        self.kept.forget(|id| chat::stored(&app, id).is_ok());
+        self.kept.forget(|key| match routines::room_of(key) {
+            Some(room) => !matches!(crate::rooms::files::load(&app, room), Err(Error::Lookup(_))),
+            None => chat::stored(&app, key).is_ok(),
+        });
+        let routine = self.read_routines(time);
+        let round = (self.duty == Duty::All).then(|| self.rounds_of_chats(time)).flatten();
+        let next = routine.into_iter().chain(round).min();
+        let wait = next.map(|at| Duration::from_secs(at.abs_diff(time)));
+        self.look = now + wait.map_or(LOOK, |wait| LOOK.min(wait));
+    }
+
+    /// Opens the chats whose time comes, tells those whose time has come, and says when to look again.
+    fn rounds_of_chats(&mut self, time: i64) -> Option<i64> {
+        let app = self.app.clone();
         self.plans = schedule::everywhere(&app)
             .into_iter()
             .flat_map(|(meta, entries)| {
@@ -838,8 +852,7 @@ impl Host {
                 Do::Missed { round, why } => self.miss(&round, why),
             }
         }
-        let wait = self.clock.next(&rounds, time).map(|at| at.abs_diff(time));
-        self.look = now + wait.map_or(LOOK, |seconds| LOOK.min(Duration::from_secs(seconds)));
+        self.clock.next(&rounds, time)
     }
 
     fn all_rounds(&self) -> Vec<Round> {
@@ -983,6 +996,9 @@ impl Host {
             self.rounds(now);
         }
         self.measure();
+        if self.begins() {
+            self.send_routines();
+        }
         self.rooms_pass();
         self.tell_user(now);
         self.stay_awake();
@@ -1005,7 +1021,7 @@ impl Host {
         if self.link.is_some() && self.others_changed() {
             self.say(&FromKeeper::Chats(self.held()));
         }
-        let rounds = self.clock.goes_on(&self.all_rounds());
+        let rounds = self.clock.goes_on(&self.all_rounds()) || !self.rooms.routines.is_empty();
         match self.link.is_none() && self.chats.is_empty() && !rounds {
             true => _ = self.idle.get_or_insert(now),
             false => self.idle = None,
@@ -1075,7 +1091,7 @@ impl Host {
 
     /// When there is something to be done without anything happening.
     pub(super) fn next(&self) -> Instant {
-        let begins = self.duty == Duty::All && !self.ends && !self.retires;
+        let begins = !self.ends && !self.retires;
         let leaves = self.link.is_none() || self.retires;
         let chats = self.chats.values().filter_map(|chat| match chat.doing {
             Doing::Holds if (leaves || chat.is_left()) && !(chat.awaits && begins) && chat.rests() => Some(chat.look),

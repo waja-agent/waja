@@ -497,6 +497,7 @@ pub const SCHEDULE_NEW_MODE: &str = "ใช้โหมดของแชทใ�
 /// Without a keeper nobody keeps the mode of a chat.
 pub const SCHEDULE_NOW_MODE: &str = "ใช้โหมดของ Waja ตอนถึงรอบ ตอนนี้:";
 pub const SCHEDULE_ASKS: &str = "ถามก่อนแก้ จนกว่าคุณส่งข้อความในแชทนั้นด้วยโหมดอื่น";
+pub const SCHEDULE_ROOM_MODE: &str = "ใช้สิทธิ์ของข้อความล่าสุดที่คุณส่งในห้องนี้ และไม่เกินที่คุณอนุญาตตอนนี้";
 pub const ONLY_WHILE_OPEN: &str = "ทำเฉพาะตอนเปิด Waja";
 pub const MISSED_TERMINAL: &str = "แชทเปิดอยู่ในเทอร์มินัล";
 pub const MISSED_LATE: &str = "เลยเวลาเกิน 12 ชั่วโมง";

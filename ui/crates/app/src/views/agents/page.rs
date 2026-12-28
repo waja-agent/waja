@@ -781,7 +781,7 @@ fn memory(on: &Ground, agent: &AgentItem, detail: Option<&AgentDetail>, wide: f3
 
 /// The key of the button that keeps a note, or of the one that drops it. Another one takes its place when
 /// the note says something else.
-fn button_of(note: &AgentNote, keeps: bool) -> String {
+pub(in crate::views) fn button_of(note: &AgentNote, keeps: bool) -> String {
     let mut hash = DefaultHasher::new();
     (&note.key, &note.value, note.waiting).hash(&mut hash);
     format!("note-{keeps}-{:x}", hash.finish())
@@ -822,8 +822,8 @@ fn for_note(s: &Screen, on: &Ground, id: &str, name: &'static str, ground: Color
 
 const KEEP: &str = "จำไว้";
 /// So `waja` begins to say that a note is not the one that was shown.
-const IS_ANOTHER: &str = "The note was changed since it was read";
-const CHANGED: &str = "ข้อนี้เปลี่ยนไปแล้ว อ่านใหม่ก่อนเลือก";
+pub(in crate::views) const IS_ANOTHER: &str = "The note was changed since it was read";
+pub(in crate::views) const CHANGED: &str = "ข้อนี้เปลี่ยนไปแล้ว อ่านใหม่ก่อนเลือก";
 
 /// That the user has decided about another note than the one that is there now.
 fn is_another(on: &Ground) -> El {

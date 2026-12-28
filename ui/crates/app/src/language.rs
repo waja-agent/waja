@@ -46,6 +46,9 @@ impl Language {
             words::SCHEDULE_NEW_MODE => "Uses the mode of new chats:",
             words::SCHEDULE_NOW_MODE => "Uses the mode Waja has at that time, now:",
             words::SCHEDULE_ASKS => "Asks before changes until you send a message there in another mode",
+            words::SCHEDULE_ROOM_MODE => {
+                "Uses the rights of your last message in this room, and no more than you allow by then"
+            }
             words::ONLY_WHILE_OPEN => "Runs only while Waja is open",
             words::MISSED_TERMINAL => "The chat was open in Terminal",
             words::MISSED_LATE => "More than 12 hours late",
@@ -479,6 +482,25 @@ impl Language {
             "ไปต่อโดยไม่รอ" => "Go on without it",
             "ทำพร้อมกัน" => "Agents at once",
             "ส่งต่องานต่อคำขอ" => "Handoffs per request",
+            "ถึง" => "To",
+            "เก็บความจำ" => "Keep memories",
+            "เอเจนต์จดเรื่องที่ควรรู้ในครั้งต่อไป และคุณเลือกว่าจะเก็บข้อไหน" => {
+                "The agents note what the next conversation should know, and you choose what is kept"
+            }
+            "ความจำของห้อง" => "Memory of the room",
+            "ปิดอยู่ เอเจนต์ไม่อ่านและไม่จดความจำของห้อง ข้อที่มีอยู่ไม่หาย" => {
+                "Off. The agents neither read nor add notes. Those that are here stay"
+            }
+            "ทุกตัวในห้องอ่านความจำนี้ แชทอื่นไม่เห็น อย่าใส่รหัสผ่านหรือข้อมูลลับ" => {
+                "Every agent of the room reads this. Other chats do not. Put no passwords or secrets here"
+            }
+            "งานตามเวลาของห้อง" => "Scheduled work of the room",
+            "ตัวดูแลงานที่เปิดอยู่เป็นรุ่นเก่า งานของห้องเริ่มหลังเปิด Waja ใหม่" => {
+                "The keeper that runs now is an older one. The work of rooms begins once Waja is opened again"
+            }
+            "ถึงเวลาแล้วข้อความมาที่ห้องเหมือนคุณพิมพ์เอง ถ้าในห้องยังทำงานอยู่จะรอให้จบก่อน" => {
+                "When the time comes, the message is sent to the room as if you had typed it. It waits while the room works"
+            }
             "ตัวดูแลงานที่เปิดอยู่เป็นรุ่นเก่า ค่าเหล่านี้มีผลหลังเปิด Waja ใหม่" => {
                 "The background keeper is from an earlier version. These settings count once Waja was reopened."
             }
@@ -1748,6 +1770,19 @@ impl Language {
             (true, n) => format!("To {name} and {n} more"),
             (false, 0) => format!("ถึง {name}"),
             (false, n) => format!("ถึง {name} และอีก {n}"),
+        }
+    }
+    /// Whom a message that comes by itself calls.
+    pub fn to_these(self, names: &[String]) -> String {
+        let names: Vec<String> = names.iter().map(|name| format!("@{name}")).collect();
+        let to = if self.english() { "To" } else { "ถึง" };
+        format!("{to} {}", names.join(" "))
+    }
+    pub fn goes_to_lead(self, name: &str) -> String {
+        if self.english() {
+            format!("{name} gets it unless you choose somebody")
+        } else {
+            format!("ไม่เลือกใคร {name} เป็นคนรับ")
         }
     }
     pub fn answers_first(self, name: &str) -> String {

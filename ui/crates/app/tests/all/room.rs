@@ -18,6 +18,8 @@ use crate::agents::{agent, agents};
 use crate::drive::{DONE, Drive, FOLDER, OK, SETUP, TURN, brief, call, chats, held, item, transcript};
 use crate::window::{WIDE, Window, near, sidebar_drag, stands};
 
+mod memory;
+
 const ROOM: &str = "r1";
 const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
     {"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"rm a"},"cwd":"/home/me/Waja","reason":"change"}}"#;
@@ -56,12 +58,18 @@ fn rooms(all: &[RoomItem]) -> String {
     encode_query(&Query::Rooms(all.to_vec()))
 }
 
-fn told(item: &RoomItem, lines: &[BoardLine], earlier: bool) -> String {
-    encode_query(&Query::Room(Box::new(RoomDetail {
+fn detail(item: &RoomItem, lines: &[BoardLine], earlier: bool) -> RoomDetail {
+    RoomDetail {
         item: item.clone(),
+        notes: vec![],
+        routines: vec![],
         lines: lines.to_vec(),
         earlier,
-    })))
+    }
+}
+
+fn told(item: &RoomItem, lines: &[BoardLine], earlier: bool) -> String {
+    encode_query(&Query::Room(Box::new(detail(item, lines, earlier))))
 }
 
 /// Something that `from` says to `to`; nobody is the user.
@@ -81,6 +89,7 @@ fn line(seq: u64, from: &str, to: &[&str], text: &str) -> BoardLine {
         thread: None,
         title: None,
         end: None,
+        routine: false,
         on: Some(format!("2027-01-15 09:{seq:02}")),
     }
 }
@@ -1655,6 +1664,13 @@ impl Window {
         self.settle();
     }
 
+    /// Opens the page of the folders, whose row may have to be scrolled to.
+    fn opens_folders(&mut self) {
+        self.rt.update(|_, tx| tx.scroll_into_view("room-settings-to-folders"));
+        self.settle();
+        self.button(words::FOLDER);
+    }
+
     /// Those that are in the room, as the settings have them.
     fn members(&self) -> Vec<String> {
         let own = |e: &rune::ElementInfo| e.key.as_ref().is_some_and(|key| key.starts_with("member-of-room-"));
@@ -1993,7 +2009,7 @@ fn folders_are_added_and_taken_out_on_a_page_of_their_own() {
     let mut w = seen(&three(), &[]);
     w.button(SETTINGS);
     w.did();
-    w.button(words::FOLDER);
+    w.opens_folders();
     assert!(!w.has("textbox", "ชื่อห้อง"));
     for (chosen, kept) in [("/data/เป้า", true), ("/data/เป้า", false), (FOLDER, false)] {
         w.button("เพิ่มโฟลเดอร์");
@@ -2066,7 +2082,7 @@ fn the_settings_show_the_folder_and_can_delete_the_room() {
     let mut w = seen(&three(), &[]);
     w.button(SETTINGS);
     assert!(!w.has_button(words::CHOOSE_FOLDER));
-    w.button(words::FOLDER);
+    w.opens_folders();
     assert!(w.says_it("เปลี่ยนโฟลเดอร์ของห้องที่สร้างแล้วไม่ได้"));
     w.button("กลับไปที่ตั้งค่าห้อง");
     w.down_the_settings();

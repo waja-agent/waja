@@ -1,5 +1,5 @@
 //! The tool `room`: what an agent can do in its room. Whoever runs the room does it and says what came of
-//! it. Only `read` is done here.
+//! it. Only `read` and `note` are done here.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -87,11 +87,12 @@ fn belongs(app: &App) -> Option<String> {
 pub(crate) fn setup(setup: &mut Setup) {
     setup.after(&tools::LIST_TOOLS, LAST, |app, call| {
         // a script would have to wait for the answer of another turn
-        if place(app).is_some()
+        if let Some(room) = place(app)
             && !tools::in_script()
             && let Some(list) = call.result.as_mut()
         {
-            list.push(tool());
+            // a room that cannot be read is told of where the prompt is made
+            list.push(tool(files::load(app, &room).is_ok_and(|room| room.rules.memory)));
         }
         Ok(())
     });
@@ -105,12 +106,19 @@ pub(crate) fn setup(setup: &mut Setup) {
         if let Some(room) = belongs(app)
             && let Some(sections) = call.result.as_mut()
         {
-            let rules = files::load(app, &room)?.rules;
+            let room = files::load(app, &room)?;
+            let rules = &room.rules;
             if !rules.instructions.is_empty() {
                 agent::put(sections, "room_instructions", &instructions(&rules.instructions));
             }
             if !rules.folders.is_empty() {
                 agent::put(sections, "room_folders", &folders(&rules.folders));
+            }
+            // a file that cannot be read stops no chat; the tool and the screens tell of it
+            if rules.memory
+                && let Ok(Some(kept)) = files::notes(app, &room).and_then(|notes| notes.section())
+            {
+                agent::put(sections, "room_memory", &kept);
             }
         }
         Ok(())
@@ -130,10 +138,8 @@ fn title(args: &Settings) -> String {
     let to = to
         .filter_map(Value::as_str)
         .map(|to| format!("@{}", to.trim_start_matches('@')));
-    let said = match word("title") {
-        "" => word("text"),
-        title => title,
-    };
+    let said = [word("title"), word("key"), word("text")];
+    let said = said.into_iter().find(|said| !said.is_empty()).unwrap_or_default();
     let words = std::iter::once(word("action").to_string())
         .chain(to)
         .chain([said.to_string()]);
@@ -194,25 +200,36 @@ fn introduction(app: &App, room: &Room) -> String {
     )
 }
 
-pub(crate) fn tool() -> Tool {
+/// `notes`: whether the room has a memory that its agents may use.
+pub(crate) fn tool(notes: bool) -> Tool {
+    let mut description = String::from(concat!(
+        "Work with the other agents of this room. ask: ask one member; end your turn after it, the answer wakes ",
+        "you. inform: tell members something without waking them. read: read the messages of the room. thread: ",
+        "give one member, or yourself, a long piece of work of its own; its result comes to the room. ",
+        "Your last answer goes to the room without this tool."
+    ));
+    let mut parameters = json!({"type": "object", "additionalProperties": false, "required": ["action"],
+    "properties": {
+        "action": {"type": "string", "enum": ["ask", "inform", "read", "thread"]},
+        "to": {"type": "array", "items": {"type": "string"}, "maxItems": files::MOST,
+               "description": "Names of members. One for ask and for thread."},
+        "text": {"type": "string", "description": "What to ask, to tell, or to do. Say all they need to know: they do not see your work."},
+        "title": {"type": "string", "maxLength": files::NAME, "description": "Of a thread: what it is about, in a few words of the user's language."},
+        "line": {"type": "integer", "minimum": 1, "description": "read: the first message to read, else the last ones are. thread: the message it is about."}
+    }});
+    if notes {
+        description += concat!(
+            " note: propose a short fact, in text under a key, that every later conversation of this room should ",
+            "know, such as a decision or a preference of the user. The user decides whether it is kept."
+        );
+        let parameters = &mut parameters["properties"];
+        parameters["action"]["enum"] = json!(["ask", "inform", "read", "thread", "note"]);
+        parameters["key"] = json!({"type": "string", "description": "Of a note: a short name without spaces. The same key replaces the note."});
+    }
     Tool {
         name: NAME.into(),
-        description: concat!(
-            "Work with the other agents of this room. ask: ask one member; end your turn after it, the answer wakes ",
-            "you. inform: tell members something without waking them. read: read the messages of the room. thread: ",
-            "give one member, or yourself, a long piece of work of its own; its result comes to the room. ",
-            "Your last answer goes to the room without this tool."
-        )
-        .into(),
-        parameters: json!({"type": "object", "additionalProperties": false, "required": ["action"],
-        "properties": {
-            "action": {"type": "string", "enum": ["ask", "inform", "read", "thread"]},
-            "to": {"type": "array", "items": {"type": "string"}, "maxItems": files::MOST,
-                   "description": "Names of members. One for ask and for thread."},
-            "text": {"type": "string", "description": "What to ask, to tell, or to do. Say all they need to know: they do not see your work."},
-            "title": {"type": "string", "maxLength": files::NAME, "description": "Of a thread: what it is about, in a few words of the user's language."},
-            "line": {"type": "integer", "minimum": 1, "description": "read: the first message to read, else the last ones are. thread: the message it is about."}
-        }}),
+        description,
+        parameters,
         run: |app, args| Box::pin(run(app, args)),
     }
 }
@@ -235,6 +252,13 @@ async fn run(app: &App, args: Settings) -> Result<ToolResult> {
     let action = word("action");
     if action == "read" {
         return Ok(ToolResult::text(told::page(app, &room, line)?));
+    }
+    if action == "note" {
+        if !room.rules.memory {
+            return Err(wrong("The user has turned the memory of this room off"));
+        }
+        files::notes(app, &room)?.propose(&word("key"), &word("text"))?;
+        return Ok(ToolResult::text("Noted. The user decides whether it is kept."));
     }
     if !["ask", "inform", "thread"].contains(&action.as_str()) {
         return Err(wrong("The action is ask, inform, read or thread"));

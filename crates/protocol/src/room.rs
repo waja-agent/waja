@@ -5,8 +5,8 @@
 
 use serde_json::Value;
 
-use crate::query::{flag, time};
-use crate::{Object, field, number, put, put_some, some_number, some_text, text, word};
+use crate::query::{Missed, flag, time};
+use crate::{AgentNote, Object, field, number, put, put_some, some_number, some_text, text, word};
 
 /// Words that stand for the values of a type. One that is not known is an error.
 macro_rules! words {
@@ -83,6 +83,8 @@ pub struct BoardLine {
     /// Of the thread that begins here.
     pub title: Option<String>,
     pub end: Option<LineEnd>,
+    /// Whether the user has set a time for it, and it came by itself.
+    pub routine: bool,
     /// `at` as a clock tells it. It is told, never kept.
     pub on: Option<String>,
 }
@@ -142,9 +144,28 @@ pub struct RoomItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomDetail {
     pub item: RoomItem,
+    /// Its memory, what waits for the user first.
+    pub notes: Vec<AgentNote>,
+    /// The next one first.
+    pub routines: Vec<RoomRoutine>,
     pub lines: Vec<BoardLine>,
     /// Whether there are lines before these.
     pub earlier: bool,
+}
+
+/// A message that comes to the board of a room at a set time, as one of the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomRoutine {
+    /// `every 30m`, `at 09:00` or `daily 09:00`.
+    pub when: String,
+    pub text: String,
+    /// The agents that it calls. Empty: the lead.
+    pub to: Vec<String>,
+    /// Unix seconds. One that comes once and was missed keeps the time that has passed.
+    pub next: i64,
+    /// `next` as a clock tells it where `waja` runs, such as `2026-12-27 09:00`.
+    pub on: Option<String>,
+    pub missed: Option<Missed>,
 }
 
 /// What `room save` reads.
@@ -380,6 +401,7 @@ impl BoardLine {
                 true => Some(LineEnd::read(kind, o, "end")?),
                 false => None,
             },
+            routine: o.contains_key("routine") && flag(kind, o, "routine")?,
             on: some_text(kind, o, "on")?,
         })
     }
@@ -396,6 +418,7 @@ impl BoardLine {
         put_some(&mut o, "thread", &self.thread);
         put_some(&mut o, "title", &self.title);
         put_some(&mut o, "end", &self.end.map(LineEnd::code));
+        put_some(&mut o, "routine", &self.routine.then_some(true));
         put_some(&mut o, "on", &self.on);
         Value::Object(o)
     }
@@ -481,10 +504,54 @@ impl RoomItem {
     }
 }
 
+impl RoomRoutine {
+    /// Also reads one of the file.
+    pub fn read(value: &Value) -> Result<Self, String> {
+        let kind = "routine";
+        let o = value
+            .as_object()
+            .ok_or_else(|| format!("{kind}: the value must be an object"))?;
+        Self::of(kind, o)
+    }
+
+    fn of(kind: &str, o: &Object) -> Result<Self, String> {
+        Ok(Self {
+            when: text(kind, o, "when")?,
+            text: text(kind, o, "text")?,
+            to: match o.contains_key("to") {
+                true => texts(kind, o, "to")?,
+                false => Vec::new(),
+            },
+            next: time(kind, o, "next")?,
+            on: some_text(kind, o, "on")?,
+            missed: Missed::some(kind, o)?,
+        })
+    }
+
+    pub fn value(&self) -> Value {
+        let mut o = Object::new();
+        put(&mut o, "when", self.when.as_str());
+        put(&mut o, "text", self.text.as_str());
+        put_some(&mut o, "to", &(!self.to.is_empty()).then(|| self.to.clone()));
+        put(&mut o, "next", self.next);
+        put_some(&mut o, "on", &self.on);
+        put_some(&mut o, "missed", &self.missed.as_ref().map(Missed::value));
+        Value::Object(o)
+    }
+}
+
 impl RoomDetail {
     pub(crate) fn read(kind: &str, o: &Object) -> Result<Self, String> {
         Ok(Self {
             item: RoomItem::read(kind, o)?,
+            notes: match o.contains_key("notes") {
+                true => AgentNote::list(kind, o)?,
+                false => Vec::new(),
+            },
+            routines: match o.contains_key("routines") {
+                true => objects(kind, o, "routines", |o| RoomRoutine::of(kind, o))?,
+                false => Vec::new(),
+            },
             lines: objects(kind, o, "lines", |o| BoardLine::of(kind, o))?,
             earlier: flag(kind, o, "earlier")?,
         })
@@ -492,6 +559,12 @@ impl RoomDetail {
 
     pub(crate) fn value(&self) -> Value {
         let mut body = self.item.value();
+        if !self.notes.is_empty() {
+            body["notes"] = self.notes.iter().map(AgentNote::value).collect();
+        }
+        if !self.routines.is_empty() {
+            body["routines"] = self.routines.iter().map(RoomRoutine::value).collect();
+        }
         body["lines"] = self.lines.iter().map(BoardLine::value).collect();
         body["earlier"] = self.earlier.into();
         body

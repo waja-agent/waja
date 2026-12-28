@@ -11,13 +11,14 @@ use waja_ext::agents::{AGENT, files as agents};
 use waja_ext::{chat, schedule};
 use waja_protocol::keeper::{Ceiling, FromKeeper, OpenChat, Rights, ToKeeper};
 use waja_protocol::{
-    AgentNow, BoardLine, Doing, Files, FromWaja, LineEnd, LineKind, RoomCause, RoomNow, RoomOrder, RoomTurn, ToWaja,
-    Why, encode_to,
+    AgentNow, BoardLine, Doing, Files, FromWaja, LineEnd, LineKind, RoomCause, RoomNow, RoomOrder, RoomRoutine,
+    RoomTurn, ToWaja, Why, encode_to,
 };
 use waja_util::{Error, FileLock, Result};
 
 use super::super::clock::AT_ONCE;
 use super::fresh::Shortens;
+use super::routines;
 use super::threads::{Begin, New, Thread};
 use super::{Chat, Doing as At, Host, KILLS, STOPS};
 use crate::rooms::files::{self, Board, Room};
@@ -34,6 +35,7 @@ const IN_THE_ROOM: &str = "Write in the room. What stands here only would be rea
 const IN_A_THREAD: &str = "This command begins a turn, or asks the model. Write in the thread instead";
 const WRITES: &str = "Somebody changes files in the room now. Wait until that is done, or stop the room";
 const UNKNOWN: &str = "Nobody knows what it may do";
+pub(super) const NOBODY: &str = "Nobody is in the room any more";
 const NOT_AWAITED: &str = "Nobody waits for its answer any more";
 const NOT_YOURS: &str = "Only whoever runs the room says that";
 /// The commands that the app may give in the chat of a room. Most others begin a turn, or ask the model: that
@@ -278,12 +280,14 @@ pub(super) fn written(text: &str) -> Result<()> {
 #[derive(Default)]
 pub(super) struct Rooms {
     /// Held from the first thing that is said in a room until the keeper is gone.
-    lock: Option<FileLock>,
+    pub lock: Option<FileLock>,
     live: BTreeMap<String, Live>,
     /// Those that are told as closed once no chat of them is open.
     closes: BTreeSet<String>,
     /// Those whose history is deleted once no chat of them is open.
     pub clears: BTreeSet<String>,
+    /// What is to come at its time, each with its room, as it was read last. The next one is first.
+    pub routines: Vec<(String, RoomRoutine)>,
     /// The first turns of the threads that have not begun.
     pub begins: Vec<Begin>,
     /// What waits for its begin, in the order in which it came.
@@ -377,10 +381,7 @@ impl Host {
             return self.read_room(id);
         }
         files::load(&self.app, id)?; // without a room there is no place for the lock
-        if self.rooms.lock.is_none() {
-            let lock = FileLock::try_exclusive(&files::root(&self.app).join(".lock"))?;
-            self.rooms.lock = Some(lock.ok_or_else(|| wrong("Another Waja runs the rooms"))?);
-        }
+        self.lock_rooms()?;
         // opening a board may write to it
         let live = Live::open(&self.app, id)?;
         self.rooms.live.insert(id.into(), live);
@@ -405,16 +406,27 @@ impl Host {
             }
         }
         if called.is_empty() {
-            return Err(wrong("Nobody is in the room any more"));
+            return Err(wrong(NOBODY));
         }
-        let line = line(None, called.clone(), LineKind::Message, text);
-        if let Some(seq) = self.put(room, line)
+        self.kept.uses(&routines::key(room), rights.every, &rights.permissions);
+        self.says(room, &called, text, rights, false);
+        Ok(())
+    }
+
+    /// Puts a message of the user on the board, which calls these. `false` when that could not be written.
+    pub(super) fn says(&mut self, room: &str, called: &[String], text: String, rights: &Rights, routine: bool) -> bool {
+        let line = BoardLine {
+            routine,
+            ..line(None, called.to_vec(), LineKind::Message, text)
+        };
+        let seq = self.put(room, line);
+        if let Some(seq) = seq
             && let Some(live) = self.rooms.live.get_mut(room)
         {
             live.allows(seq, rights);
-            live.talk.user(seq, &called);
+            live.talk.user(seq, called);
         }
-        Ok(())
+        seq.is_some()
     }
 
     /// Those who still owe the user an answer begin again.
@@ -433,6 +445,7 @@ impl Host {
         }
         live.allows(seq, rights);
         live.talk.user(seq, &left);
+        self.kept.uses(&routines::key(room), rights.every, &rights.permissions);
         self.rooms.look = true;
         Ok(())
     }
@@ -498,6 +511,7 @@ impl Host {
     }
 
     fn rooms_changed(&mut self) {
+        self.look = Instant::now(); // there may be another time for something
         let rooms: Vec<String> = self.rooms.live.keys().cloned().collect();
         for room in rooms {
             match self.read_room(&room) {
@@ -1205,6 +1219,7 @@ pub(super) fn line(from: Option<&str>, to: Vec<String>, kind: LineKind, text: St
         thread: None,
         title: None,
         end: None,
+        routine: false,
         on: None,
     }
 }

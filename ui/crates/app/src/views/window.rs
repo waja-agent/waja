@@ -410,6 +410,13 @@ pub const SCENES: &[Scene] = &[
     ("window-room-settings-history", scenes::rooms::anew),
     ("window-room-compacts", scenes::rooms::compacts),
     ("window-room-clear", scenes::rooms::clears),
+    ("window-room-settings-notes", |s| {
+        scenes::rooms::remembers(s, Shows::Notes)
+    }),
+    ("window-room-settings-routines", |s| {
+        scenes::rooms::remembers(s, Shows::Routines)
+    }),
+    ("window-room-schedule", scenes::rooms::schedule),
     ("window-room-silent", scenes::rooms::silent),
     ("window-room-follow-up", scenes::rooms::follow_up),
     ("window-room-team", |s| scenes::rooms::team_there(s, TeamView::Office)),

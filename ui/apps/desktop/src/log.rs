@@ -128,6 +128,8 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::RenewRoom { .. } => "new conversation in room",
         Action::CompactRoom { .. } => "compact room",
         Action::ClearRoom { .. } => "clear room",
+        Action::LoadRoom { .. } => "load room",
+        Action::EditRoom { .. } => "edit room",
         Action::BeginThread { .. } => "begin thread",
         Action::OpenThread { .. } => "open thread",
         Action::CloseThread => "close thread",

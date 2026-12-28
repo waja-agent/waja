@@ -150,6 +150,7 @@ pub fn says(text: &str) -> BoardLine {
         thread: None,
         title: None,
         end: None,
+        routine: false,
         on: None,
     }
 }
@@ -941,7 +942,9 @@ fn what_was_said_is_deleted_and_nothing_else() {
     let elsewhere = files::chat_of(&m.app, &other, "researcher").unwrap();
     let own = m.chat_with(json!({"title": "ของฉัน"}));
     assert_eq!(files::clear(&m.app, &m.room).unwrap(), Vec::<String>::new());
-    let RoomDetail { item, lines, earlier } = m.detail(&[]);
+    let RoomDetail {
+        item, lines, earlier, ..
+    } = m.detail(&[]);
     assert!(lines.is_empty() && !earlier && item.threads.is_empty() && !item.rests);
     assert_eq!((item.last, item.since, item.rules), (2, 2, rules));
     assert_eq!(fs::read(m.board()).unwrap(), b"");
@@ -1043,4 +1046,127 @@ fn a_place_in_the_board_that_cannot_be_read_breaks_the_room() {
         .replace("\"cleared\":2", "\"cleared\":\"2\"");
     fs::write(&file, text).unwrap();
     assert!(files::load(&m.app, &m.room).is_err());
+}
+
+// ---- its memory and its times ----
+
+impl Machine {
+    fn changed(&self, argv: &[&str], input: Value) -> RoomDetail {
+        match self.answer(argv, Some(input)) {
+            Query::Room(detail) => *detail,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn notes(&self) -> Vec<(String, String, bool)> {
+        let notes = self.detail(&[]).notes.into_iter();
+        notes.map(|note| (note.key, note.value, note.waiting)).collect()
+    }
+}
+
+fn note(key: &str, value: &str, waiting: bool) -> (String, String, bool) {
+    (key.into(), value.into(), waiting)
+}
+
+#[test]
+fn the_user_decides_what_a_room_remembers() {
+    let m = with_a_room(&["researcher"]);
+    let room = m.kept_room();
+    let notes = files::notes(&m.app, &room).unwrap();
+    notes.propose("units", "หน่วยเป็นพันบาท").unwrap();
+    notes.propose("fiscal", "ปีบัญชีเริ่มเมษายน").unwrap();
+    assert_eq!(notes.section().unwrap(), None, "no prompt holds what waits");
+    let read = |value: &str| json!({"value": value, "waiting": true});
+    // only as it was read
+    let why = m.refused(&["room", "keep", &m.room, "units"], Some(read("หน่วยเป็นล้านบาท")));
+    assert!(why.contains("changed since it was read"), "{why}");
+    let detail = m.changed(&["room", "keep", &m.room, "units"], read("หน่วยเป็นพันบาท"));
+    assert_eq!(detail.item.id, m.room);
+    m.changed(&["room", "forget", &m.room, "fiscal"], read("ปีบัญชีเริ่มเมษายน"));
+    m.changed(&["room", "note", &m.room], json!({"key": "tone", "value": "ตอบสั้น"}));
+    assert_eq!(
+        m.notes(),
+        [note("tone", "ตอบสั้น", false), note("units", "หน่วยเป็นพันบาท", false)]
+    );
+    let file = m.board().with_file_name("memory.json");
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    // what the memory of an agent refuses is refused here too
+    for (key, value) in [("a", "password=hunter2"), ("-a", "x"), ("a", ""), ("a b", "x")] {
+        m.refused(&["room", "note", &m.room], Some(json!({"key": key, "value": value})));
+        assert!(notes.propose(key, value).is_err(), "{key}: {value}");
+    }
+    m.refused(&["room", "note", "nowhere"], Some(json!({"value": "x"})));
+    assert_eq!(m.notes().len(), 2);
+    // it is of the room, not of what was said there
+    files::clear(&m.app, &m.room).unwrap();
+    assert_eq!(m.notes().len(), 2);
+    m.answer(&["room", "delete", &m.room], None);
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_message_is_set_for_a_room_and_taken_back() {
+    let m = with_a_room(&["researcher", "analyst"]);
+    let schedule = ["room", "schedule", &m.room];
+    let daily = json!({"when": "daily 09:00", "text": "สรุปยอด", "to": ["analyst"]});
+    m.changed(&schedule, json!({"add": {"when": "every 30d", "text": "ทบทวน"}}));
+    let detail = m.changed(&schedule, json!({"add": daily}));
+    let set: Vec<_> = detail
+        .routines
+        .iter()
+        .map(|one| (&*one.when, &*one.text, &one.to))
+        .collect();
+    // the next one first
+    assert_eq!(
+        set,
+        [
+            ("daily 09:00", "สรุปยอด", &vec!["analyst".to_string()]),
+            ("every 30d", "ทบทวน", &vec![])
+        ]
+    );
+    assert!(
+        detail
+            .routines
+            .iter()
+            .all(|one| one.on.is_some() && one.missed.is_none())
+    );
+    let file = m.board().with_file_name("routines.json");
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(
+        !fs::read_to_string(&file).unwrap().contains("\"on\""),
+        "it is told, never kept"
+    );
+    let before = fs::read(&file).unwrap();
+    for (wrong, why) in [
+        (json!({"add": {"when": "sometimes", "text": "x"}}), "every 30m"),
+        (json!({"add": {"when": "daily 09:00", "text": "/compact"}}), "every 30m"),
+        (
+            json!({"add": {"when": "daily 09:00", "text": "x", "to": ["designer"]}}),
+            "designer is not in the room",
+        ),
+        (
+            json!({"add": {"when": "daily 09:00", "text": "x", "to": "analyst"}}),
+            "It is",
+        ),
+        (json!({"add": {"when": "daily 09:00"}}), "It is"),
+        (
+            json!({"remove": {"when": "daily 09:00", "text": "สรุปยอด"}}),
+            "no such message",
+        ),
+        (json!({}), "It is"),
+    ] {
+        let said = m.refused(&schedule, Some(wrong.clone()));
+        assert!(said.contains(why), "{wrong}: {said}");
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert_eq!(m.changed(&schedule, json!({"remove": daily})).routines.len(), 1);
+    for n in 0..19 {
+        m.changed(&schedule, json!({"add": {"when": "every 1h", "text": format!("{n}")}}));
+    }
+    let more = json!({"add": {"when": "every 1h", "text": "x"}});
+    assert!(m.refused(&schedule, Some(more.clone())).contains("Up to 20"));
+    // a file of a later Waja is not written over, and the board is there all the same
+    fs::write(&file, r#"{"v":2,"routines":[]}"#).unwrap();
+    assert!(m.refused(&schedule, Some(more)).contains("newer Waja"));
+    assert!(m.detail(&[]).routines.is_empty());
 }
