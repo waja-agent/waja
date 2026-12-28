@@ -233,9 +233,9 @@ impl Host {
                 |id: &String| agents::load(&self.app, id).map_or_else(|_| id.clone(), |agent| agent.settings.name);
             let failed: Vec<String> = failed
                 .iter()
-                .map(|(agent, why)| format!("{}: {why}", name(agent)))
+                .map(|(agent, why)| format!("{}: {}", name(agent), why.trim_end_matches('.')))
                 .collect();
-            let why = format!("Some conversations are as long as before. {}", failed.join("; "));
+            let why = format!("Some conversations are as long as before. {}.", failed.join("; "));
             self.refuse(Some(room), why);
         }
     }

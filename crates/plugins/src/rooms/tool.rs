@@ -220,7 +220,8 @@ pub(crate) fn tool(notes: bool) -> Tool {
     if notes {
         description += concat!(
             " note: propose a short fact, in text under a key, that every later conversation of this room should ",
-            "know, such as a decision or a preference of the user. The user decides whether it is kept."
+            "know, such as a decision or a preference of the user. The user decides whether it is kept. When the ",
+            "user asks to remember something, use note and not the tool memory."
         );
         let parameters = &mut parameters["properties"];
         parameters["action"]["enum"] = json!(["ask", "inform", "read", "thread", "note"]);
@@ -258,7 +259,9 @@ async fn run(app: &App, args: Settings) -> Result<ToolResult> {
             return Err(wrong("The user has turned the memory of this room off"));
         }
         files::notes(app, &room)?.propose(&word("key"), &word("text"))?;
-        return Ok(ToolResult::text("Noted. The user decides whether it is kept."));
+        return Ok(ToolResult::text(
+            "Proposed. It is not kept until the user agrees, so do not say that it is.",
+        ));
     }
     if !["ask", "inform", "thread"].contains(&action.as_str()) {
         return Err(wrong("The action is ask, inform, read or thread"));

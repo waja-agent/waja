@@ -459,7 +459,11 @@ fn a_note_of_an_agent_is_in_no_prompt_before_the_user_keeps_it() {
         remembers(&m, true);
         wire.say(&ToWaja::Room(called("หนึ่ง")));
         wire.ends(2).await;
-        assert!(offers(2) && asked(&m.t, 3).to_string().contains("The user decides"));
+        assert!(offers(2) && asked(&m.t, 3).to_string().contains("not kept until the user agrees"));
+        // or a model takes the memory of the project, which asks nobody and which every chat there reads
+        let says = "asks to remember something, use note and not the tool memory";
+        assert!(bodies(&m.t)[2]["tools"].to_string().contains(says));
+        assert!(!bodies(&m.t)[0]["tools"].to_string().contains(says));
         assert!(asked(&m.t, 4).to_string().contains("Error"), "a secret is no note");
         assert!(!got(4).contains("room_memory"));
         let room = kept();

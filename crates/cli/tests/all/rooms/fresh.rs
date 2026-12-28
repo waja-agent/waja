@@ -232,6 +232,24 @@ fn each_agent_keeps_a_summary_and_who_cannot_is_told() {
 }
 
 #[test]
+fn all_who_cannot_keep_a_summary_are_told_in_one_sentence() {
+    let stage = stage(&THREE);
+    stage.says("ann", vec![says(&long("แอนตอบ"))]);
+    stage.says("ben", vec![says(&long("เบนตอบ"))]);
+    stage.plays("?", |_| says("no summary"));
+    let mut app = stage.app();
+    app.say(&long("เริ่ม"), &["ann", "ben"]);
+    app.until_lines(3);
+    app.until_quiet();
+    app.compacts();
+    app.until("who could not", |app| !app.refused().is_empty());
+    let refused = app.refused();
+    let [text] = &refused[..] else { panic!("{refused:?}") };
+    assert!(text.contains("ann: ") && text.contains("; "), "{text}");
+    assert!(!text.contains(".;") && text.ends_with("unchanged."), "{text}");
+}
+
+#[test]
 fn what_is_said_meanwhile_waits_and_a_stop_ends_it() {
     let stage = stage(&THREE);
     let mut app = stage.app();

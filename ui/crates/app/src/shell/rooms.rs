@@ -711,12 +711,20 @@ impl Shell {
         }
     }
 
+    /// As `waja` lists them. Those with lines of the same time stay as they were.
+    fn newest_room_first(&mut self) {
+        if let Some(list) = &mut self.rooms.list {
+            list.sort_by_key(|item| std::cmp::Reverse(item.updated));
+        }
+    }
+
     fn said_in_room(&mut self, id: &str, line: BoardLine, way: &mut Way) {
         let mut list = self.rooms.list.iter_mut().flatten();
         match list.find(|item| item.id == id) {
             Some(item) => {
                 item.last = item.last.max(line.seq);
                 item.updated = item.updated.max(line.at);
+                self.newest_room_first();
             }
             None => self.ask(Question::Rooms, way),
         }
@@ -744,6 +752,7 @@ impl Shell {
             }
         }
         self.rooms.list = Some(list);
+        self.newest_room_first();
         self.settle_rests(&[]);
         self.name_members();
     }

@@ -1277,7 +1277,7 @@ fn a_chat_that_is_not_saved_is_told_once_too() {
     assert!(!chat::saved(&t.app));
 }
 
-const NOTED: &str = "Noted. The user decides whether it is kept.";
+const NOTED: &str = "Proposed. It is not kept until the user agrees, so do not say that it is.";
 
 /// The questions of the gate; each is answered with yes.
 #[derive(Default)]

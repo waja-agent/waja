@@ -225,7 +225,7 @@ impl<'a> Notebook<'a> {
             }
             "set" => {
                 self.propose(text("key"), text("value"))?;
-                "Noted. The user decides whether it is kept.".into()
+                "Proposed. It is not kept until the user agrees, so do not say that it is.".into()
             }
             "forget" => {
                 self.forget(text("key"), false, None)?;

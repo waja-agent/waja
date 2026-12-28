@@ -256,6 +256,33 @@ fn a_line_comes_once_from_the_past_and_the_present() {
 }
 
 #[test]
+fn the_room_with_the_newest_line_is_the_first_of_the_list() {
+    let mut d = Drive::new();
+    let effects = d.on(Event::Started);
+    d.answer(call(&effects, "query setup"), Ok(SETUP));
+    d.answer(call(&effects, "query chats"), Ok(&chats(vec![])));
+    let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+    let all = ["r1", "r2", "r3"].map(|id| room(id, &["ann"]));
+    d.answer(call(&effects, "query rooms"), Ok(&rooms(&all)));
+    let order = |d: &Drive| -> Vec<String> { d.shell.rooms().iter().map(|item| item.id.clone()).collect() };
+    let says = |d: &mut Drive, id: &str, seq| {
+        d.news(RoomNews::Line {
+            room: id.into(),
+            line: line(seq, "ann", &[], "x"),
+        })
+    };
+    assert_eq!(order(&d), ["r1", "r2", "r3"]);
+    says(&mut d, "r3", 5);
+    assert_eq!(order(&d), ["r3", "r1", "r2"], "the others stay as they were");
+    says(&mut d, "r2", 6);
+    assert_eq!(order(&d), ["r2", "r3", "r1"]);
+    // an answer from before the last lines does not bring the old order back
+    let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+    d.answer(call(&effects, "query rooms"), Ok(&rooms(&all)));
+    assert_eq!(order(&d), ["r2", "r3", "r1"]);
+}
+
+#[test]
 fn earlier_lines_are_read_when_they_are_wanted() {
     let item = room(ROOM, &["ann"]);
     let mut d = opened(item.clone(), &[line(8, "ann", &[], "x"), line(9, "ann", &[], "x")]);
@@ -2400,7 +2427,7 @@ fn the_rooms_are_in_the_list_beside_the_page() {
         room: "r2".into(),
         line: line(1, "ben", &[], "เสร็จแล้ว"),
     });
-    assert_eq!(options(&w)[1].0, "เว็บจองโต๊ะ มีบรรทัดใหม่");
+    assert_eq!(options(&w)[0].0, "เว็บจองโต๊ะ มีบรรทัดใหม่", "the newest is the first");
     // what is said in the one that is seen is no news
     w.rooms(RoomNews::Line {
         room: ROOM.into(),
