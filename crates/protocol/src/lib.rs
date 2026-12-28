@@ -30,8 +30,8 @@ pub use context::{Held, Piece, PieceText, Share};
 pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, Sketch, SkillDetail, SkillSave, Source};
 pub use quota::{Quota, QuotaState, QuotaWindow};
 pub use room::{
-    AgentNow, BoardLine, Doing, LineEnd, LineKind, RoomCause, RoomDetail, RoomItem, RoomNow, RoomOrder, RoomSave,
-    RoomTurn, ThreadItem, ThreadState, addressed, mention,
+    AgentNow, BoardLine, Doing, LineEnd, LineKind, NoReply, RoomBrowser, RoomCause, RoomChange, RoomDetail, RoomItem,
+    RoomNow, RoomOrder, RoomRules, RoomSave, RoomTurn, ThreadItem, ThreadState, addressed, mention,
 };
 pub use rule_file::{RuleFile, RuleKind, SkippedRule};
 pub use sample::Sample;

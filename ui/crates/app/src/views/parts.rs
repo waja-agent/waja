@@ -2,9 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use rune::{Color, Direction, El, Icon, IntoPressHandler, IntoTextStr, ScrollSpec, Shadow, Span, col, el, rich, text};
+use rune::{
+    Color, Direction, El, Icon, IntoPressHandler, IntoTextStr, ScrollSpec, Shadow, Span, col, el, rich, row, text,
+};
 use rune_kit::syntax::Highlighter;
-use rune_kit::{ButtonSkin, ControlSize, IconButton, Kit, ScrollBar, TextInput};
+use rune_kit::{ButtonSkin, ControlSize, IconButton, Kit, Menu, ScrollBar, TextInput};
 
 pub use rune_kit::State;
 
@@ -355,6 +357,38 @@ pub fn mark(on: &Ground, size: f32) -> El {
 /// A card; its ground is [`look::Look::panel`].
 pub fn card(on: &Ground) -> El {
     col().padding(16.0).gap(12.0).radius(radius::CARD).fill(on.paper)
+}
+
+/// A button that opens a list, with what is chosen there on it. The list has the same key.
+pub fn drops<M>(
+    on: &Ground,
+    key: &'static str,
+    name: &str,
+    value: String,
+    open: bool,
+    press: impl IntoPressHandler<M>,
+) -> El {
+    let fill = if open { on.pressed(on.button) } else { on.button };
+    let button = row()
+        .role("button")
+        .label(format!("{value} · {name}"))
+        .focusable(true)
+        .tab_always(true)
+        .h(32.)
+        .max_w(176.)
+        .shrink()
+        .pl(12.)
+        .pr(8.)
+        .gap(6.)
+        .items_center()
+        .radius(radius::CONTROL)
+        .fill(fill)
+        .hover_fill(on.touched(fill))
+        .press_fill(on.pressed(fill))
+        .on_press(press)
+        .child(strong(value, on.ink).truncate().shrink().min_w(0.))
+        .child(rune::icon(&icons::UNFOLDED, 14.).color(on.icon_mute()).a11y_hidden());
+    Menu::new(key).open(open).trigger(button).build_trigger(&on.kit)
 }
 
 /// A field for one line. `input` is Rune's, and knows already what it holds and what it does.

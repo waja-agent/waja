@@ -484,6 +484,8 @@ const CHANGES: &[&str] = &[
     "waja agent schedule lead",
     "echo '{}' | waja agent schedule lead",
     "waja agent save",
+    "echo '{}' | waja room save r4k8m2",
+    "waja room delete r4k8m2",
     "/usr/local/bin/waja agent save",
     "./target/debug/waja agent save",
     "waja --isolated agent save",

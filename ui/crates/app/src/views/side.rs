@@ -14,6 +14,7 @@ use rune_kit::{MenuEntry, MenuItem, Placement, ScrollBar};
 use waja_protocol::{Doing, ThreadItem};
 
 use super::agents;
+use super::art;
 use super::chat::FIELD;
 use super::parts::{self, Kind, icons, line, small, strong};
 use super::sure::{self, Place};
@@ -563,6 +564,7 @@ struct RoomEntry {
     key: String,
     id: String,
     name: String,
+    look: Option<waja_protocol::Look>,
     sign: Option<RoomSign>,
     is_shown: bool,
 }
@@ -580,7 +582,8 @@ fn room_sign(s: &Screen, room: &RoomView) -> Option<RoomSign> {
     let mut now = room.now.iter().flat_map(|now| &now.agents);
     let asks = |chat: &Chat| chat.room.as_deref() == Some(id) && card::waits(chat);
     let seen = s.sidebar.order.rooms.get(id).copied().unwrap_or_default();
-    if now.clone().any(|now| now.doing == Doing::Waits) || s.shell.chats().iter().any(asks) {
+    let waits = now.clone().any(|now| now.doing == Doing::Waits) || !room.silent().is_empty();
+    if waits || s.shell.chats().iter().any(asks) {
         Some(RoomSign::Waits)
     } else if now.next().is_some() {
         Some(RoomSign::Works)
@@ -631,6 +634,7 @@ fn rooms(s: &Screen, filter: Option<Does>) -> Vec<ListRow> {
         key: format!("room-{}", room.item.id),
         id: room.item.id.clone(),
         name: parts::honest(&room.item.name),
+        look: room.item.rules.look.clone(),
         sign: room_sign(s, room),
         is_shown: shown == Some(room.item.id.as_str()),
     };
@@ -1265,7 +1269,10 @@ fn room(s: &Screen, on: &Ground, entry: &RoomEntry, high: f32) -> El {
                 s.sidebar.hover = None;
             }
         })
-        .child(rune::icon(&icons::ROOM, 16.).color(on.icon_mute()).a11y_hidden())
+        .child(match &entry.look {
+            Some(look) => art::agent(s, &entry.id, look, 18.).mx(-1.),
+            None => rune::icon(&icons::ROOM, 16.).color(on.icon_mute()).a11y_hidden(),
+        })
         .child(line(entry.name.clone(), ink).truncate_fade().grow(1.).w(0.))
         .children(sign.map(|(mark, _)| mark))
 }

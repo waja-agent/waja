@@ -33,6 +33,7 @@ const IN_THE_ROOM: &str = "Write in the room. What stands here only would be rea
 const IN_A_THREAD: &str = "This command begins a turn, or asks the model. Write in the thread instead";
 const WRITES: &str = "Somebody changes files in the room now. Wait until that is done, or stop the room";
 const UNKNOWN: &str = "Nobody knows what it may do";
+const NOT_AWAITED: &str = "Nobody waits for its answer any more";
 const NOT_YOURS: &str = "Only whoever runs the room says that";
 /// The commands that the app may give in the chat of a room. Most others begin a turn, or ask the model: that
 /// would go on beside the others, and nobody would read what comes of it.
@@ -133,9 +134,11 @@ pub(super) struct Live {
 impl Live {
     fn open(app: &App, id: &str) -> Result<Live> {
         let room = files::load(app, id)?;
+        let mut talk = Talk::new(room.lead.clone());
+        talk.rules(room.rules.handoffs as usize, room.rules.no_reply);
         Ok(Live {
             board: Board::open(app, id)?,
-            talk: Talk::new(room.lead.clone()),
+            talk,
             room,
             rights: BTreeMap::new(),
             chats: BTreeMap::new(),
@@ -298,6 +301,10 @@ impl Host {
                 let done = self.room_goes_on(&room, &rights);
                 (Some(room), done)
             }
+            ToKeeper::RoomAnswer { room, agent, again } => {
+                let done = self.room_answer(&room, &agent, again);
+                (Some(room), done)
+            }
             ToKeeper::RoomThread(thread) => return self.thread_order(thread),
             ToKeeper::RoomStop { room } => return self.stop_room(&room),
             ToKeeper::RoomClose { room } => return self.close_room(room),
@@ -386,6 +393,22 @@ impl Host {
         Ok(())
     }
 
+    /// The user says what comes of an agent that has not answered another one.
+    fn room_answer(&mut self, room: &str, agent: &str, again: bool) -> Result<()> {
+        self.runs_room(room)?;
+        let live = self.rooms.live.get_mut(room).expect("it runs");
+        let silent = live.talk.silent().into_iter().filter(|(_, silent)| silent == agent);
+        let silent: Vec<Task> = silent.map(|(task, _)| task).collect();
+        if silent.is_empty() {
+            return Err(wrong(NOT_AWAITED));
+        }
+        for task in silent {
+            live.talk.answer(task, again);
+        }
+        self.rooms.look = true;
+        Ok(())
+    }
+
     /// Stops whoever works in a room, and wakes nobody any more.
     fn stop_room(&mut self, room: &str) {
         if let Some(live) = self.rooms.live.get_mut(room) {
@@ -444,6 +467,7 @@ impl Host {
             return Ok(());
         };
         live.talk.leads(room.lead.clone());
+        live.talk.rules(room.rules.handoffs as usize, room.rules.no_reply);
         let before = std::mem::replace(&mut live.room, room);
         live.owes = None;
         let mut gone = Vec::new();
@@ -593,7 +617,7 @@ impl Host {
             self.task_over(room, task, &agent, end, text);
         }
         let live = room.and_then(|room| self.rooms.live.get(&room));
-        let quiet = live.is_none_or(|live| !live.talk.goes_on());
+        let quiet = live.is_none_or(|live| live.talk.rests());
         if quiet && self.link.is_none() && !self.ends {
             self.notes.done.insert(key);
         }
@@ -898,7 +922,11 @@ impl Host {
             chat.awaits || works
         });
         let places = AT_ONCE.saturating_sub(rounds.count());
-        let begin = places::plan(&self.seats(), &wishes, places);
+        let most = |room: &str| {
+            let live = self.rooms.live.get(room);
+            live.map_or(AT_ONCE, |live| live.room.rules.at_once as usize)
+        };
+        let begin = places::plan(&self.seats(), &wishes, places, most);
         self.rooms.waits = blocked.into_iter().map(|(wish, _)| wish).collect();
         for (at, (wish, next)) in free.into_iter().enumerate() {
             let begun = begin.contains(&at) && self.begin_next(&wish, &next);
@@ -1031,11 +1059,18 @@ impl Host {
             let quiet = agents.is_empty() && !live.talk.goes_on();
             let rests = quiet && live.owes(&app);
             if !quiet || rests {
+                let mut silent: Vec<String> = Vec::new();
+                for (_, agent) in live.talk.silent() {
+                    if !silent.contains(&agent) {
+                        silent.push(agent);
+                    }
+                }
                 now.push(RoomNow {
                     room: room.clone(),
                     turns: live.talk.turns() as u64,
                     rests,
                     agents,
+                    silent,
                 });
             }
         }

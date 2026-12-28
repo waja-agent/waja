@@ -919,6 +919,7 @@ impl Shell {
             Action::SayInRoom { room } => self.say_in_room(room, way),
             Action::StopRoom { room } => self.stop_room(room, way),
             Action::GoOnRoom { room } => self.go_on_in_room(room, way),
+            Action::AnswerRoom { room, agent, again } => self.answer_room(room, agent, again, way),
             Action::BeginThread {
                 from,
                 agent,

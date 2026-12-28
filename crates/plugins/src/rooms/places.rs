@@ -1,7 +1,7 @@
 //! Who may begin a turn now. In a room one works at a time that may change files, and all others that only
 //! read. Nothing here touches the system.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A turn that goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,10 +28,14 @@ pub struct Wish {
 }
 
 /// Which of these may begin now. They stand in the order in which they came; `free` is how many places there
-/// are beside those of the rounds.
-pub fn plan(seats: &[Seat], wishes: &[Wish], free: usize) -> Vec<usize> {
+/// are beside those of the rounds, and `most` how many turns a room has at the same time.
+pub fn plan(seats: &[Seat], wishes: &[Wish], free: usize, most: impl Fn(&str) -> usize) -> Vec<usize> {
     let takes = |seat: &&Seat| !seat.by_user && !seat.waits;
     let mut free = free.saturating_sub(seats.iter().filter(takes).count());
+    let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
+    for seat in seats.iter().filter(takes) {
+        *taken.entry(&seat.room).or_default() += 1;
+    }
     let mut busy: BTreeSet<&str> = seats.iter().map(|seat| seat.chat.as_str()).collect();
     let writing = seats.iter().filter(|seat| seat.writes);
     let mut written: BTreeSet<&str> = writing.map(|seat| seat.room.as_str()).collect();
@@ -45,10 +49,12 @@ pub fn plan(seats: &[Seat], wishes: &[Wish], free: usize) -> Vec<usize> {
             continue;
         }
         if !wish.by_user {
-            if free == 0 {
+            let taken = taken.entry(&wish.room).or_default();
+            if free == 0 || *taken >= most(&wish.room) {
                 continue;
             }
             free -= 1;
+            *taken += 1;
         }
         busy.insert(&wish.chat);
         begin.push(at);

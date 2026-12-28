@@ -28,6 +28,9 @@ macro_rules! words {
     };
 }
 
+mod rules;
+pub use rules::{NoReply, RoomBrowser, RoomChange, RoomRules};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     /// Said to the room.
@@ -112,7 +115,7 @@ pub struct ThreadItem {
 }
 
 /// A room in the list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomItem {
     pub id: String,
     pub name: String,
@@ -127,6 +130,7 @@ pub struct RoomItem {
     /// Whether the last message of the user has no answer yet.
     pub rests: bool,
     pub threads: Vec<ThreadItem>,
+    pub rules: RoomRules,
     /// Why its files cannot be used.
     pub broken: Option<String>,
 }
@@ -141,12 +145,14 @@ pub struct RoomDetail {
 }
 
 /// What `room save` reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomSave {
     pub name: String,
     pub folder: String,
     pub agents: Vec<String>,
     pub lead: String,
+    /// What else is to be another one. In a new room the rest is as it is by itself.
+    pub rules: RoomChange,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,7 +183,7 @@ pub struct AgentNow {
 }
 
 /// What happens in a room now.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomNow {
     pub room: String,
     /// How many turns the last message of the user has had.
@@ -185,6 +191,8 @@ pub struct RoomNow {
     /// Whether somebody still owes the user an answer and nobody works on it.
     pub rests: bool,
     pub agents: Vec<AgentNow>,
+    /// The agents that have not answered another one, which waits for the user to say what comes of it.
+    pub silent: Vec<String>,
 }
 
 /// Why an agent has a turn.
@@ -441,6 +449,7 @@ impl RoomItem {
             last: number(kind, o, "last")?,
             rests: flag(kind, o, "rests")?,
             threads: ThreadItem::list(kind, o)?,
+            rules: RoomRules::read(kind, o)?,
             broken: some_text(kind, o, "broken")?,
         })
     }
@@ -459,6 +468,7 @@ impl RoomItem {
             let threads: Vec<Value> = self.threads.iter().map(ThreadItem::value).collect();
             put(&mut o, "threads", threads);
         }
+        self.rules.write(&mut o);
         put_some(&mut o, "broken", &self.broken);
         Value::Object(o)
     }
@@ -492,6 +502,7 @@ impl RoomSave {
             folder: text(kind, o, "folder")?,
             agents: texts(kind, o, "agents")?,
             lead: text(kind, o, "lead")?,
+            rules: RoomChange::read(kind, o)?,
         })
     }
 
@@ -501,6 +512,7 @@ impl RoomSave {
         put(&mut o, "folder", self.folder.as_str());
         put(&mut o, "agents", self.agents.clone());
         put(&mut o, "lead", self.lead.as_str());
+        self.rules.write(&mut o);
         Value::Object(o)
     }
 }
@@ -523,6 +535,10 @@ impl RoomNow {
                 turns: number(kind, o, "turns")?,
                 rests: flag(kind, o, "rests")?,
                 agents: objects(kind, o, "agents", agent)?,
+                silent: match o.contains_key("silent") {
+                    true => texts(kind, o, "silent")?,
+                    false => Vec::new(),
+                },
             })
         })
     }
@@ -543,6 +559,9 @@ impl RoomNow {
         put(&mut o, "turns", self.turns);
         put(&mut o, "rests", self.rests);
         put(&mut o, "agents", self.agents.iter().map(agent).collect::<Vec<_>>());
+        if !self.silent.is_empty() {
+            put(&mut o, "silent", self.silent.clone());
+        }
         Value::Object(o)
     }
 }

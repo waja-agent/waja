@@ -12,7 +12,8 @@ use waja_core::testing::{World, run};
 use waja_ext::{chat, schedule, session};
 use waja_plugins::rooms::files::{self, Board, NewThread, Of};
 use waja_protocol::{
-    BoardLine, Item, LineEnd, LineKind, Query, RoomDetail, RoomItem, RoomSave, ThreadState, decode_query,
+    BoardLine, Item, LineEnd, LineKind, Query, RoomChange, RoomDetail, RoomItem, RoomRules, RoomSave, ThreadState,
+    decode_query,
 };
 
 const TABLE: Table = Table {
@@ -33,6 +34,7 @@ pub fn form(agents: &[&str], folder: &str) -> RoomSave {
         folder: folder.into(),
         agents: agents.iter().map(|id| id.to_string()).collect(),
         lead: agents.first().unwrap_or(&"").to_string(),
+        rules: RoomChange::default(),
     }
 }
 
@@ -742,4 +744,113 @@ fn a_chat_of_a_room_has_no_schedule_and_no_mail() {
         assert!(!waja_ext::tools::takes_mail(&m.app, id), "{id}");
     }
     assert!(waja_ext::tools::takes_mail(&m.app, &parent));
+}
+
+/// What the user sets for a room, without who is in it.
+fn set(m: &Machine, rules: Value) -> Result<RoomRules, String> {
+    let folder = m.app.cwd().display().to_string();
+    let mut form = form(&["researcher", "analyst"], &folder).value();
+    form.as_object_mut().unwrap().extend(rules.as_object().unwrap().clone());
+    let (code, said) = m.ask(&["room", "save", &m.room], Some(form));
+    match code {
+        0 => Ok(m.rooms()[0].rules.clone()),
+        _ => Err(said),
+    }
+}
+
+#[test]
+fn a_room_that_was_saved_before_it_had_rules_is_as_it_was() {
+    let m = with_a_room(&["researcher"]);
+    let file = m.app.home().join("rooms").join(&m.room).join("room.json");
+    let folder = m.app.cwd().display().to_string();
+    let old = json!({"v": 1, "name": "x", "folder": folder, "agents": ["researcher"], "lead": "researcher"});
+    fs::write(&file, old.to_string()).unwrap();
+    assert_eq!(files::load(&m.app, &m.room).unwrap().rules, RoomRules::default());
+    // and one that is as it is by itself looks like that to an older Waja
+    m.answer(&["room", "save", &m.room], Some(form(&["researcher"], &folder).value()));
+    let kept: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let names: Vec<&String> = kept.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["v", "name", "folder", "agents", "lead"]);
+}
+
+#[test]
+fn the_rules_of_a_room_are_kept_one_by_one() {
+    let m = with_a_room(&["researcher", "analyst"]);
+    let data = m.app.home().display().to_string();
+    let all = json!({"title": " ปิดยอด ", "instructions": "ตอบสั้น ๆ\r\nเป็นภาษาไทย", "no_reply": "wait",
+        "look": {"face": "fox", "color": "teal"}, "at_once": 1, "handoffs": 4, "browser": "lead", "memory": true,
+        "folders": [data]});
+    let rules = set(&m, all).unwrap();
+    assert_eq!((rules.title.as_str(), rules.at_once), ("ปิดยอด", 1));
+    assert_eq!(rules.instructions, "ตอบสั้น ๆ\nเป็นภาษาไทย");
+    // what is not said stays, null is as it is by itself
+    let wanted = RoomRules {
+        title: String::new(),
+        look: None,
+        handoffs: 24,
+        ..rules
+    };
+    assert_eq!(
+        set(&m, json!({"title": "", "look": null, "handoffs": 24})),
+        Ok(wanted.clone())
+    );
+    assert_eq!(set(&m, json!({})), Ok(wanted.clone()));
+    // also when an agent goes
+    files::without(&m.app, "analyst").unwrap();
+    assert_eq!(files::load(&m.app, &m.room).unwrap().rules, wanted);
+}
+
+#[test]
+fn rules_that_cannot_be_kept_are_refused_and_nothing_is_written() {
+    let m = with_a_room(&["researcher", "analyst"]);
+    let own = m.app.cwd().display().to_string();
+    let data = m.app.home().display().to_string();
+    let before = m.kept();
+    for (wrong, why) in [
+        (json!({"title": "ก".repeat(81)}), "80"),
+        (json!({"title": "a\nb"}), "title"),
+        (json!({"instructions": "a".repeat(8193)}), "8 KB"),
+        (json!({"instructions": "a\u{1}"}), "instructions"),
+        (json!({"at_once": 9}), "at_once"),
+        (json!({"handoffs": 100}), "handoffs"),
+        (json!({"no_reply": "guess"}), "no_reply"),
+        (json!({"folders": [format!("{data}/none")]}), "not there"),
+        (json!({"folders": [own]}), "already"),
+        (json!({"folders": [data, data]}), "already"),
+        (json!({"folders": ["data"]}), "whole path"),
+    ] {
+        let said = set(&m, wrong.clone()).unwrap_err();
+        assert!(said.contains(why), "{wrong}: {said}");
+    }
+    assert_eq!(m.kept(), before);
+}
+
+#[test]
+fn a_folder_that_is_gone_since_hinders_no_other_change() {
+    let m = with_a_room(&["researcher", "analyst"]);
+    let data = m.app.home().join("data");
+    fs::create_dir(&data).unwrap();
+    let folder = data.display().to_string();
+    set(&m, json!({"folders": [folder]})).unwrap();
+    fs::remove_dir(&data).unwrap();
+    let rules = set(&m, json!({"folders": [folder], "at_once": 2})).unwrap();
+    assert_eq!((rules.folders, rules.at_once), (vec![folder], 2));
+}
+
+#[test]
+fn a_rule_that_cannot_be_read_breaks_the_room_and_is_not_guessed() {
+    let m = with_a_room(&["researcher"]);
+    let file = m.app.home().join("rooms").join(&m.room).join("room.json");
+    let kept: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for (rule, value) in [
+        ("no_reply", json!("ask")),
+        ("at_once", json!(40)),
+        ("browser", json!(1)),
+    ] {
+        let mut kept = kept.clone();
+        kept[rule] = value;
+        fs::write(&file, kept.to_string()).unwrap();
+        let broken = m.rooms()[0].broken.clone().unwrap();
+        assert!(broken.contains(rule), "{broken}");
+    }
 }

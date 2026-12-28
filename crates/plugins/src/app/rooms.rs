@@ -10,7 +10,7 @@ use waja_util::{Error, Result};
 use super::agents::given;
 use crate::rooms::files::{self, Room};
 
-const USAGE: &str = "It is room save [<id>], which reads {\"name\":…,\"folder\":…,\"agents\":[…],\"lead\":…} on piped input, or room delete <id>";
+const USAGE: &str = "It is room save [<id>], which reads {\"name\":…,\"folder\":…,\"agents\":[…],\"lead\":…} on piped input, with title, instructions, look, no_reply, at_once, handoffs, browser, memory and folders as far as they change, or room delete <id>";
 /// How many lines of a board are told at once.
 const PAGE: usize = 200;
 
@@ -22,14 +22,8 @@ fn item(app: &App, id: &str, room: Result<Room>) -> RoomItem {
             return RoomItem {
                 id: id.into(),
                 name: id.into(),
-                folder: String::new(),
-                agents: Vec::new(),
-                lead: None,
-                updated: 0,
-                last: 0,
-                rests: false,
-                threads: Vec::new(),
                 broken: Some(why.to_string()),
+                ..RoomItem::default()
             };
         }
     };
@@ -44,6 +38,7 @@ fn item(app: &App, id: &str, room: Result<Room>) -> RoomItem {
         agents: room.agents,
         lead: room.lead,
         threads: sum.threads,
+        rules: room.rules,
         broken: None,
     }
 }

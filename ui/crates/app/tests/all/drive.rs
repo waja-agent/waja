@@ -256,6 +256,12 @@ fn ordered(order: &ToKeeper) -> String {
     match order {
         ToKeeper::RoomSay { room, text, to, .. } => format!("say in {room} to {}: {text}", to.join(" ")),
         ToKeeper::RoomGoOn { room, .. } => format!("go on in room {room}"),
+        ToKeeper::RoomAnswer {
+            room,
+            agent,
+            again: true,
+        } => format!("ask {agent} again in {room}"),
+        ToKeeper::RoomAnswer { room, agent, .. } => format!("go on without {agent} in {room}"),
         ToKeeper::RoomStop { room } => format!("stop room {room}"),
         ToKeeper::RoomClose { room } => format!("close room {room}"),
         ToKeeper::RoomThread(new) => {

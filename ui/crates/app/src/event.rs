@@ -320,6 +320,13 @@ pub enum Action {
     GoOnRoom {
         room: String,
     },
+    /// What comes of an agent that has not answered another one: it is asked `again`, or that one goes on
+    /// without it.
+    AnswerRoom {
+        room: String,
+        agent: String,
+        again: bool,
+    },
     /// Gives an agent a task that begins from something that was said. It opens as soon as it is there.
     BeginThread {
         from: ThreadFrom,

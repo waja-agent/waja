@@ -206,6 +206,13 @@ pub enum ToKeeper {
         room: String,
         rights: Rights,
     },
+    /// What comes of an agent that has not answered another one, in a room that waits for the user then.
+    RoomAnswer {
+        room: String,
+        agent: String,
+        /// Whether it is asked once more. Else who has asked goes on without it.
+        again: bool,
+    },
     /// Stops every turn of a room and of its threads, and forgets who was to be next.
     RoomStop {
         room: String,
@@ -245,6 +252,8 @@ pub enum FromKeeper {
         chats: Vec<Held>,
         /// Whether it runs rooms.
         rooms: bool,
+        /// Whether it follows what is set for a room, and knows `room_answer`.
+        room_settings: bool,
     },
     Chats(Vec<Held>),
     Chat {
@@ -325,6 +334,7 @@ const TO_KINDS: &[&str] = &[
     "room_say",
     "room_thread",
     "room_go_on",
+    "room_answer",
     "room_stop",
     "room_close",
     "rooms_changed",
@@ -520,6 +530,11 @@ pub fn decode_to_keeper(line: &str) -> Result<ToKeeper, String> {
             room: text(kind, o, "room")?,
             rights: rights(kind, o)?,
         },
+        "room_answer" => ToKeeper::RoomAnswer {
+            room: text(kind, o, "room")?,
+            agent: text(kind, o, "agent")?,
+            again: flag(kind, o, "again")?,
+        },
         "room_stop" => ToKeeper::RoomStop {
             room: text(kind, o, "room")?,
         },
@@ -557,6 +572,7 @@ pub fn decode_from_keeper(line: &str) -> Result<FromKeeper, String> {
             version: text(kind, o, "version")?,
             chats: chats(kind, o)?,
             rooms: some_flag(kind, o, "rooms")?,
+            room_settings: some_flag(kind, o, "room_settings")?,
         },
         "chats" => FromKeeper::Chats(chats(kind, o)?),
         "chat" => FromKeeper::Chat {
@@ -720,6 +736,12 @@ pub fn encode_to_keeper(message: &ToKeeper) -> String {
             put_rights(&mut o, rights);
             "room_go_on"
         }
+        ToKeeper::RoomAnswer { room, agent, again } => {
+            put(&mut o, "room", room.as_str());
+            put(&mut o, "agent", agent.as_str());
+            put(&mut o, "again", *again);
+            "room_answer"
+        }
         ToKeeper::RoomStop { room } => {
             put(&mut o, "room", room.as_str());
             "room_stop"
@@ -760,10 +782,16 @@ pub fn encode_from_keeper(message: &FromKeeper) -> String {
             put_status(&mut o, version, *working, *waiting);
             "refused"
         }
-        FromKeeper::Welcome { version, chats, rooms } => {
+        FromKeeper::Welcome {
+            version,
+            chats,
+            rooms,
+            room_settings,
+        } => {
             put(&mut o, "version", version.as_str());
             put(&mut o, "chats", chats.iter().map(held_value).collect::<Vec<_>>());
             put_some(&mut o, "rooms", &rooms.then_some(true));
+            put_some(&mut o, "room_settings", &room_settings.then_some(true));
             "welcome"
         }
         FromKeeper::Chats(chats) => {

@@ -1,7 +1,7 @@
 //! Who works in a room next, and when it is enough.
 
 use waja_plugins::rooms::talk::{Cut, End, Go, SAME, Says, TURNS, Talk, Task};
-use waja_protocol::{LineKind, RoomCause};
+use waja_protocol::{LineKind, NoReply, RoomCause};
 
 fn talk(called: &[&str]) -> Talk {
     let mut talk = Talk::new(Some("a".into()));
@@ -435,4 +435,139 @@ fn any_order_of_events_ends() {
         }
         assert!(!talk.goes_on(), "seed {seed}: somebody waits for ever");
     }
+}
+
+/// `a` has asked `b` and `c`, and sleeps.
+fn asks_two(no_reply: NoReply) -> (Talk, Go, Go) {
+    let mut talk = Talk::new(Some("a".into()));
+    talk.rules(12, no_reply);
+    talk.user(1, &names(&["a"]));
+    let a = begin(&mut talk, "a");
+    ask(&mut talk, a.task, "b", 2);
+    ask(&mut talk, a.task, "c", 3);
+    say(&mut talk, a.task, 4);
+    let (b, c) = (begin(&mut talk, "b"), begin(&mut talk, "c"));
+    (talk, b, c)
+}
+
+fn silent(talk: &Talk) -> Vec<String> {
+    talk.silent().into_iter().map(|(_, agent)| agent).collect()
+}
+
+#[test]
+fn a_room_goes_on_without_who_does_not_answer() {
+    let (mut talk, b, c) = asks_two(NoReply::GoOn);
+    talk.ended(b.task, End::Failed, Some(5));
+    say(&mut talk, c.task, 6);
+    assert!(talk.silent().is_empty());
+    assert_eq!(begin(&mut talk, "a").about, [5, 6]);
+}
+
+#[test]
+fn a_room_that_waits_asks_the_user_and_the_others_go_on() {
+    let (mut talk, b, c) = asks_two(NoReply::Wait);
+    assert!(!talk.rests(), "they work");
+    talk.ended(b.task, End::Failed, Some(5));
+    assert_eq!(silent(&talk), ["b"]);
+    assert!(!talk.rests(), "c works");
+    say(&mut talk, c.task, 6);
+    assert!(talk.ready().is_empty() && talk.goes_on() && talk.rests(), "a sleeps");
+    // it is asked once more, with its question
+    let (task, _) = talk.silent()[0].clone();
+    talk.answer(task, true);
+    let again = begin(&mut talk, "b");
+    assert_eq!((again.cause, again.about.as_slice()), (RoomCause::Question, &[2][..]));
+    talk.ended(again.task, End::Failed, Some(7));
+    assert_eq!(silent(&talk), ["b"]);
+    // the one that asked goes on without it, and knows how it ended
+    let (task, _) = talk.silent()[0].clone();
+    talk.answer(task, false);
+    assert!(talk.silent().is_empty());
+    assert_eq!(begin(&mut talk, "a").about, [6, 7]);
+}
+
+#[test]
+fn a_room_tries_once_more_and_then_asks_the_user() {
+    let (mut talk, b, _) = asks_two(NoReply::Retry);
+    let turns = talk.turns();
+    talk.ended(b.task, End::Failed, Some(5));
+    assert!(talk.silent().is_empty());
+    let again = begin(&mut talk, "b");
+    assert_eq!((again.cause, again.about.as_slice()), (RoomCause::Question, &[2][..]));
+    assert_eq!(talk.turns(), turns + 1, "it counts");
+    talk.ended(again.task, End::Failed, Some(6));
+    assert_eq!(silent(&talk), ["b"]);
+    // an answer in the second turn is one as any other
+    let (mut talk, b, c) = asks_two(NoReply::Retry);
+    talk.ended(b.task, End::Failed, Some(5));
+    let again = begin(&mut talk, "b");
+    say(&mut talk, again.task, 6);
+    say(&mut talk, c.task, 7);
+    assert_eq!(begin(&mut talk, "a").about, [6, 7]);
+}
+
+#[test]
+fn nobody_waits_for_who_was_called_by_the_user_or_was_stopped() {
+    for no_reply in [NoReply::Retry, NoReply::Wait] {
+        let mut talk = Talk::new(Some("a".into()));
+        talk.rules(12, no_reply);
+        talk.user(1, &names(&["a"]));
+        let a = begin(&mut talk, "a");
+        talk.ended(a.task, End::Failed, Some(2));
+        assert!(!talk.goes_on(), "{no_reply:?}: the room rests");
+        let (mut talk, b, c) = asks_two(no_reply);
+        talk.ended(b.task, End::Stopped, Some(5));
+        say(&mut talk, c.task, 6);
+        assert_eq!(begin(&mut talk, "a").about, [5, 6], "{no_reply:?}");
+    }
+}
+
+#[test]
+fn who_waits_for_nobody_any_more_is_not_asked_about() {
+    // the one that asked is over
+    let mut talk = Talk::new(Some("a".into()));
+    talk.rules(12, NoReply::Wait);
+    talk.user(1, &names(&["a"]));
+    let a = begin(&mut talk, "a");
+    ask(&mut talk, a.task, "b", 2);
+    let b = begin(&mut talk, "b");
+    talk.ended(b.task, End::Failed, Some(3));
+    assert_eq!(silent(&talk), ["b"]);
+    talk.ended(a.task, End::Failed, Some(4));
+    assert!(!talk.goes_on());
+    // the room is stopped
+    let (mut talk, b, c) = asks_two(NoReply::Wait);
+    talk.ended(b.task, End::Failed, Some(5));
+    say(&mut talk, c.task, 6);
+    talk.stop();
+    assert!(!talk.goes_on() && talk.silent().is_empty());
+    // the user wants no waiting any more
+    let (mut talk, b, c) = asks_two(NoReply::Wait);
+    talk.ended(b.task, End::Failed, Some(5));
+    say(&mut talk, c.task, 6);
+    talk.rules(12, NoReply::GoOn);
+    assert_eq!(begin(&mut talk, "a").about, [6, 5]);
+}
+
+#[test]
+fn a_room_has_as_many_turns_as_the_user_has_set() {
+    let mut talk = Talk::new(Some("a".into()));
+    talk.rules(4, NoReply::Retry);
+    talk.user(1, &names(&["a"]));
+    let a = begin(&mut talk, "a");
+    ask(&mut talk, a.task, "b", 2);
+    ask(&mut talk, a.task, "c", 3);
+    ask(&mut talk, a.task, "d", 4);
+    say(&mut talk, a.task, 5);
+    for agent in ["b", "c"] {
+        let go = begin(&mut talk, agent);
+        say(&mut talk, go.task, 6);
+    }
+    let d = begin(&mut talk, "d");
+    assert_eq!(talk.may_ask(d.task, "c"), Err(Cut::Turns));
+    assert_eq!(talk.may_thread(d.task), Err(Cut::Turns));
+    talk.ended(d.task, End::Failed, Some(7));
+    // no turn is left to try again: the lead sums up
+    assert!(talk.silent().is_empty());
+    assert_eq!(begin(&mut talk, "a").cause, RoomCause::SumUp);
 }

@@ -1,6 +1,6 @@
 //! Who of those that could work in the rooms may begin now.
 
-use waja_plugins::rooms::places::{Seat, Wish, holder, plan};
+use waja_plugins::rooms::places::{Seat, Wish, holder};
 
 fn works(room: &str, agent: &str, writes: bool) -> Seat {
     Seat {
@@ -21,6 +21,11 @@ fn wants(room: &str, agent: &str, writes: bool) -> Wish {
         writes,
         by_user: false,
     }
+}
+
+/// Who may begin when no room has a limit of its own.
+fn plan(seats: &[Seat], wishes: &[Wish], free: usize) -> Vec<usize> {
+    waja_plugins::rooms::places::plan(seats, wishes, free, |_| usize::MAX)
 }
 
 #[test]
@@ -100,4 +105,30 @@ fn what_the_user_writes_in_a_thread_takes_no_place() {
     // but it does not write beside another one
     let writes = Wish { writes: true, ..own };
     assert_eq!(plan(&[works("r", "b", true)], &[writes], 4), [] as [usize; 0]);
+}
+
+#[test]
+fn a_room_has_no_more_at_once_than_the_user_has_set() {
+    let plan = |seats: &[Seat], wishes: &[Wish]| {
+        waja_plugins::rooms::places::plan(seats, wishes, 4, |room| if room == "r" { 1 } else { 4 })
+    };
+    let wishes = [wants("r", "a", false), wants("r", "b", false), wants("s", "a", false)];
+    assert_eq!(plan(&[], &wishes), [0, 2], "the other room is not held up");
+    assert_eq!(plan(&[works("r", "c", false)], &wishes), [2]);
+    // who waits for the user takes no place, and neither does what the user writes in a thread
+    let waits = Seat {
+        waits: true,
+        ..works("r", "c", false)
+    };
+    assert_eq!(plan(&[waits], &wishes), [0, 2]);
+    let by_user = Seat {
+        by_user: true,
+        ..works("r", "c", false)
+    };
+    assert_eq!(plan(&[by_user], &wishes), [0, 2]);
+    let thread = Wish {
+        by_user: true,
+        ..wants("r", "b", false)
+    };
+    assert_eq!(plan(&[works("r", "c", false)], &[thread]), [0]);
 }

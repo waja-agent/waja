@@ -1,25 +1,29 @@
-//! What a room is, beside it: its name, its folder and who is in it. All of it can be changed there, and each
-//! change is kept at once, one after the other.
+//! What is set for a room, beside it: what it is called and what it is for, how its agents work together,
+//! its folders and who is in it. All of it can be changed there, and each change is kept at once, one after
+//! the other.
 
 use std::collections::VecDeque;
 
 use rune::{El, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{ScrollBar, TextInput};
-use waja_protocol::{AgentNow, Doing, RoomItem, RoomSave};
+use rune_kit::ScrollBar;
+use waja_protocol::{NoReply, RoomItem, RoomRules, RoomSave};
 
-use super::form::{LENGTH, MOST, offered};
-use crate::card::tilde;
+use super::form::{LENGTH, MOST};
 use crate::look::{self, Ground, Look};
-use crate::shell::{Action, RoomView};
-use crate::views::agents;
+use crate::shell::Action;
 use crate::views::panel::Tab;
-use crate::views::parts::{self, Kind, icons, line, lines, small, strong};
+use crate::views::parts::{self, Kind, icons, lines};
 use crate::views::sure::Sure;
 use crate::views::window::Screen;
-use crate::words;
 
-/// All of it.
-pub(in crate::views) const PANE: &str = "room-settings";
+mod fields;
+mod folders;
+mod members;
+
+pub(super) use fields::overlay;
+
+/// What scrolls of all the settings.
+const BODY: &str = "room-settings-body";
 const NAME: &str = "room-settings-name";
 const ADDS: &str = "room-settings-adds";
 const HEAD: f32 = 48.;
@@ -30,14 +34,74 @@ const AROUND: f32 = 8.;
 /// What the window knows of the settings beside what the shell does.
 #[derive(Default)]
 pub(super) struct Settings {
-    name: Typed,
-    /// Whether those that can be added are seen.
+    /// By [`Text`].
+    texts: [Typed; 3],
+    page: Sub,
+    /// Whether those that can be added are seen, and the faces and colours of the room.
     adds: bool,
+    looks: bool,
+    /// The list that is open.
+    list: Option<List>,
     /// What the user has changed and is not on its way yet, with the room that it is about.
     waits: VecDeque<(String, Change)>,
     sent: Option<(String, Change)>,
     /// What was not kept, with the room, and why.
     wrong: Option<(String, Place, String)>,
+}
+
+/// What the settings are opened for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::views) enum For {
+    All,
+    /// Those that are in the room.
+    Members,
+    /// Somebody is to come into it.
+    Adds,
+}
+
+/// What is seen of the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Sub {
+    #[default]
+    All,
+    Folders,
+}
+
+/// The rules that are chosen in a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    NoReply,
+    AtOnce,
+    Handoffs,
+}
+
+/// The texts of a room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Text {
+    Name,
+    Title,
+    Instructions,
+}
+
+impl Text {
+    fn of(self, item: &RoomItem) -> &str {
+        match self {
+            Text::Name => &item.name,
+            Text::Title => &item.rules.title,
+            Text::Instructions => &item.rules.instructions,
+        }
+    }
+
+    /// Why it cannot be this.
+    fn wrong(self, text: &str) -> Option<&'static str> {
+        match self {
+            Text::Name if text.is_empty() => Some("ห้องต้องมีชื่อ"),
+            Text::Name if text.chars().count() > LENGTH => Some("ชื่อห้องยาวเกิน 80 ตัวอักษร"),
+            Text::Title if text.chars().count() > RoomRules::TITLE => Some("คำอธิบายยาวเกิน 80 ตัวอักษร"),
+            Text::Instructions if text.len() > RoomRules::INSTRUCTIONS => Some("คำสั่งของห้องยาวเกิน 8 KB"),
+            _ => None,
+        }
+    }
 }
 
 /// A text of the room while it is changed.
@@ -67,57 +131,83 @@ impl Typed {
 /// Something that the user has changed.
 #[derive(Clone, Debug, PartialEq)]
 enum Change {
-    Name(String),
+    Text(Text, String),
     /// An agent comes into the room.
     In(String),
     Out(String),
     /// Who answers when nobody is called.
     Lead(String),
+    Look(Option<waja_protocol::Look>),
+    NoReply(NoReply),
+    AtOnce(u64),
+    Handoffs(u64),
+    FolderIn(String),
+    FolderOut(String),
 }
 
 /// Where in the settings something stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
-    Name,
+    Look,
+    Text(Text),
+    Rules,
+    Folders,
     Members,
 }
 
 impl Change {
     fn place(&self) -> Place {
         match self {
-            Change::Name(_) => Place::Name,
+            Change::Text(which, _) => Place::Text(*which),
             Change::In(_) | Change::Out(_) | Change::Lead(_) => Place::Members,
+            Change::Look(_) => Place::Look,
+            Change::NoReply(_) | Change::AtOnce(_) | Change::Handoffs(_) => Place::Rules,
+            Change::FolderIn(_) | Change::FolderOut(_) => Place::Folders,
         }
     }
 
-    fn makes(&self, room: &mut RoomSave) {
+    fn makes(&self, room: &mut RoomItem) {
+        let rules = &mut room.rules;
         match self {
-            Change::Name(name) => room.name.clone_from(name),
+            Change::Text(Text::Name, name) => room.name.clone_from(name),
+            Change::Text(Text::Title, title) => rules.title.clone_from(title),
+            Change::Text(Text::Instructions, text) => rules.instructions.clone_from(text),
             Change::In(id) if room.agents.len() < MOST && !room.agents.contains(id) => room.agents.push(id.clone()),
             Change::Out(id) if room.agents.len() > 1 => room.agents.retain(|one| one != id),
-            Change::Lead(id) => room.lead.clone_from(id),
-            Change::In(_) | Change::Out(_) => {}
+            Change::Lead(id) => room.lead = Some(id.clone()),
+            Change::Look(look) => rules.look.clone_from(look),
+            Change::NoReply(way) => rules.no_reply = *way,
+            Change::AtOnce(many) => rules.at_once = *many,
+            Change::Handoffs(many) => rules.handoffs = *many,
+            Change::FolderIn(folder) if rules.folders.len() < RoomRules::FOLDERS && !rules.folders.contains(folder) => {
+                rules.folders.push(folder.clone());
+            }
+            Change::FolderOut(folder) => rules.folders.retain(|one| one != folder),
+            Change::In(_) | Change::Out(_) | Change::FolderIn(_) => {}
         }
         // somebody has to answer
-        if !room.agents.contains(&room.lead) {
-            room.lead = room.agents.first().cloned().unwrap_or_default();
+        if !room.lead.as_ref().is_some_and(|lead| room.agents.contains(lead)) {
+            room.lead = room.agents.first().cloned();
         }
     }
 }
 
-fn kept(item: &RoomItem) -> RoomSave {
+/// What makes the room `after` of the one `before`: only what differs, as somebody else may have changed the
+/// rest.
+fn save(before: &RoomItem, after: &RoomItem) -> RoomSave {
     RoomSave {
-        name: item.name.clone(),
-        folder: item.folder.clone(),
-        agents: item.agents.clone(),
-        lead: item.lead.clone().unwrap_or_default(),
+        name: after.name.clone(),
+        folder: after.folder.clone(),
+        agents: after.agents.clone(),
+        lead: after.lead.clone().unwrap_or_default(),
+        rules: before.rules.change_to(&after.rules),
     }
 }
 
 impl Settings {
     /// The room as it is when everything is kept that the user has changed.
-    fn will_be(&self, item: &RoomItem) -> RoomSave {
-        let mut room = kept(item);
+    fn will_be(&self, item: &RoomItem) -> RoomItem {
+        let mut room = item.clone();
         let own = self.sent.iter().chain(&self.waits).filter(|(of, _)| *of == item.id);
         for (_, change) in own {
             change.makes(&mut room);
@@ -129,6 +219,12 @@ impl Settings {
         let own = self.wrong.as_ref().filter(|(of, at, _)| of == room && *at == place);
         own.map(|(.., why)| why.as_str())
     }
+
+    /// What is seen when they are opened.
+    fn begins(&mut self, adds: bool) {
+        (self.page, self.adds, self.looks) = (Sub::All, adds, false);
+        (self.list, self.wrong) = (None, None);
+    }
 }
 
 // ---- what the user does ----
@@ -138,15 +234,22 @@ impl Screen {
         self.panel_here() == Some(Tab::Room)
     }
 
-    /// Shows the settings of the room in the window. `adds` tells that somebody is to come into it.
-    pub(in crate::views) fn opens_room_settings(&mut self, adds: bool, tx: &mut Tx) {
+    /// Shows the settings of the room in the window.
+    pub(in crate::views) fn opens_room_settings(&mut self, what: For, tx: &mut Tx) {
         self.studio.composer = None;
-        self.room.settings.adds = adds;
-        self.room.settings.wrong = None;
+        self.room.settings.begins(what == For::Adds);
         self.shows_room_panel();
         self.act(Action::LoadAgents, tx); // there may be new ones
+        let (seen, first) = match what {
+            For::All => (None, NAME),
+            For::Members => (Some(members::ALL), ADDS),
+            For::Adds => (Some(members::OTHERS), ADDS),
+        };
+        if let Some(seen) = seen {
+            tx.scroll_into_view_in(BODY, seen);
+        }
         if tx.by_keys() {
-            tx.focus_when_shown(if adds { ADDS } else { NAME }, true);
+            tx.focus_when_shown(first, true);
         }
     }
 
@@ -154,52 +257,42 @@ impl Screen {
         if self.sees_settings() {
             self.closes_room_settings(tx);
         } else {
-            self.opens_room_settings(false, tx);
+            self.opens_room_settings(For::All, tx);
+        }
+    }
+
+    /// One page back, or out of the settings.
+    pub(in crate::views) fn leaves_room_settings(&mut self, tx: &mut Tx) {
+        let from = std::mem::take(&mut self.room.settings.page);
+        match from {
+            Sub::All => self.closes_room_settings(tx),
+            Sub::Folders if tx.by_keys() => tx.focus_when_shown(folders::ROW, true),
+            Sub::Folders => {}
         }
     }
 
     pub(in crate::views) fn closes_room_settings(&mut self, tx: &mut Tx) {
-        self.names_the_room(tx);
-        self.room.settings.name = Typed::default(); // a name that cannot be is not there the next time
+        for which in [Text::Name, Text::Title, Text::Instructions] {
+            self.keeps_text(which, tx);
+        }
+        self.room.settings.texts = Default::default(); // what cannot be is not there the next time
+        self.room.settings.begins(false);
         self.close_panel();
         self.back_to_field(tx);
     }
 
-    fn settings_name<R>(&self, room: &RoomItem, show: impl FnOnce(&TextEdit) -> R) -> R {
-        let typed = &self.room.settings.name;
-        show(typed.anew(&room.id, &room.name).as_ref().unwrap_or(&typed.edit))
-    }
-
-    fn settings_name_edit(&mut self) -> Option<&mut TextEdit> {
-        let room = self.shell.room(self.shell.open_room()?)?;
-        let typed = &mut self.room.settings.name;
-        if let Some(edit) = typed.anew(&room.item.id, &room.item.name) {
-            *typed = Typed {
-                of: room.item.id.clone(),
-                kept: room.item.name.clone(),
-                edit,
-            };
-        }
-        Some(&mut typed.edit)
-    }
-
-    /// The keyboard has left the name, or Enter was pressed there.
-    fn names_the_room(&mut self, tx: &mut Tx) {
-        let typed = &mut self.room.settings.name;
+    /// The keyboard has left the text, or Enter was pressed there.
+    fn keeps_text(&mut self, which: Text, tx: &mut Tx) {
+        let typed = &mut self.room.settings.texts[which as usize];
         typed.edit.finish_composition();
-        let (id, name) = (typed.of.clone(), typed.edit.text.trim().to_owned());
+        let (id, text) = (typed.of.clone(), typed.edit.text.trim().to_owned());
         let Some(room) = self.shell.room(&id) else { return };
-        if name == self.room.settings.will_be(room.item).name {
+        if text == which.of(&self.room.settings.will_be(room.item)) {
             return;
         }
-        let wrong = match name.chars().count() {
-            0 => Some("ห้องต้องมีชื่อ"),
-            many if many > LENGTH => Some("ชื่อห้องยาวเกิน 80 ตัวอักษร"),
-            _ => None,
-        };
-        match wrong {
-            Some(why) => self.not_kept(id, Place::Name, why, tx),
-            None => self.changes_room(id, Change::Name(name), tx),
+        match which.wrong(&text) {
+            Some(why) => self.not_kept(id, Place::Text(which), why, tx),
+            None => self.changes_room(id, Change::Text(which, text), tx),
         }
     }
 
@@ -220,18 +313,26 @@ impl Screen {
         self.saves_next_change(tx);
     }
 
+    /// The same for the room in the window.
+    fn changes_open_room(&mut self, change: Change, tx: &mut Tx) {
+        if let Some(room) = self.shell.open_room().map(str::to_owned) {
+            self.changes_room(room, change, tx);
+        }
+    }
+
     /// Each change is made to the room as it is after the one before, so that none undoes another.
     fn saves_next_change(&mut self, tx: &mut Tx) {
         while self.room.settings.sent.is_none() && !self.shell.saving_room() {
             let Some((id, change)) = self.room.settings.waits.pop_front() else {
                 return;
             };
-            let Some(before) = self.shell.room(&id).map(|room| kept(room.item)) else {
+            let Some(before) = self.shell.room(&id).map(|room| room.item) else {
                 continue; // it is gone
             };
-            let mut save = before.clone();
-            change.makes(&mut save);
-            if save != before {
+            let mut after = before.clone();
+            change.makes(&mut after);
+            if after != *before {
+                let save = save(before, &after);
                 self.room.settings.sent = Some((id.clone(), change));
                 self.act(Action::SaveRoom { id: Some(id), save }, tx);
             }
@@ -268,8 +369,18 @@ impl Screen {
 
 /// For a picture: the settings are open, with those that can be added.
 pub(in crate::views) fn opened(s: &mut Screen) {
-    s.room.settings.adds = true;
+    s.room.settings.begins(true);
     s.shows_room_panel();
+}
+
+/// For a picture: the same with the faces and colours, or with the folders.
+pub(in crate::views) fn opened_at(s: &mut Screen, folders: bool) {
+    opened(s);
+    s.room.settings.begins(false);
+    s.room.settings.looks = !folders;
+    if folders {
+        s.room.settings.page = Sub::Folders;
+    }
 }
 
 // ---- how it looks ----
@@ -278,13 +389,14 @@ pub(in crate::views) fn opened(s: &mut Screen) {
 pub(in crate::views) fn pane(s: &Screen, look: &Look, alone: bool, touch: bool) -> El {
     let on = &look.window;
     let Some(room) = s.room_here() else { return el() };
-    let will_be = s.room.settings.will_be(room.item);
-    let rule = el()
-        .w_full()
-        .px(AROUND)
-        .child(el().w_full().h(1.).fill(on.soft_border()));
+    let settings = &s.room.settings;
+    let will_be = settings.will_be(room.item);
+    let rule = || {
+        el().w_full()
+            .px(AROUND)
+            .child(el().w_full().h(1.).fill(on.soft_border()))
+    };
     let body = col()
-        .key("room-settings-body")
         .w_full()
         .grow(1.)
         .min_h(0.)
@@ -292,44 +404,69 @@ pub(in crate::views) fn pane(s: &Screen, look: &Look, alone: bool, touch: bool) 
         .pt(20.)
         .pb(24.)
         .gap(24.)
-        .scroll(ScrollSpec::default())
-        .child(name(s, on, room.item, &will_be).px(AROUND))
-        .child(folder(s, on, room.item).px(AROUND))
-        .child(members(s, on, &room, &will_be, touch))
-        .child(rule)
-        .child(goes(on, room.item).px(AROUND))
-        .scroll_bar_styled(on.bar());
+        .scroll(ScrollSpec::default());
+    let (title, body) = match settings.page {
+        Sub::All => {
+            let body = body
+                .key(BODY)
+                .child(fields::looks(s, on, &will_be).px(AROUND))
+                .child(fields::name(s, on, room.item).px(AROUND))
+                .child(fields::title(s, on, room.item).px(AROUND))
+                .child(fields::instructions(s, on, room.item).px(AROUND))
+                .child(fields::rules(s, on, &will_be).child(folders::row(on, &will_be)))
+                .child(rule())
+                .child(members::members(s, on, &room, &will_be, touch))
+                .child(rule())
+                .child(goes(on, room.item).px(AROUND));
+            ("ตั้งค่าห้อง", body)
+        }
+        Sub::Folders => {
+            let body = body.key("room-settings-folders");
+            ("โฟลเดอร์ของห้อง", body.child(folders::page(s, on, &will_be)))
+        }
+    };
     col()
-        .key(PANE)
         .role("group")
         .label(on.lang.text("ตั้งค่าห้อง"))
         .w_full()
         .h_full()
-        .child(head(on, alone))
+        .child(head(on, title, settings.page, alone))
         .child(el().w_full().h(1.).fill(on.soft_border()))
-        .child(body)
+        .child(body.scroll_bar_styled(on.bar()))
 }
 
-fn head(on: &Ground, alone: bool) -> El {
+fn head(on: &Ground, title: &'static str, page: Sub, alone: bool) -> El {
     let lang = on.lang;
-    let button = |name: &'static str, icon| {
+    let back = match page {
+        Sub::All => alone.then_some("กลับไปที่ห้อง"),
+        _ => Some("กลับไปที่ตั้งค่าห้อง"),
+    };
+    let back = back.map(|name| {
         parts::button(on, Kind::Plain, lang.text(name))
             .ghost()
-            .round(icon)
+            .round(&icons::BACK)
+            .on_press(|s: &mut Screen, tx: &mut Tx| s.leaves_room_settings(tx))
+            .build()
+            .key("room-settings-back")
+    });
+    let close = (!alone).then(|| {
+        parts::button(on, Kind::Plain, lang.text("ปิดแผง"))
+            .ghost()
+            .round(&icons::CLOSE)
             .on_press(|s: &mut Screen, tx: &mut Tx| s.closes_room_settings(tx))
             .build()
-    };
+    });
     row()
         .w_full()
         .h(HEAD)
-        .pl(if alone { 12. } else { SIDE })
+        .pl(if back.is_some() { 12. } else { SIDE })
         .pr(12.)
         .gap(8.)
         .items_center()
         .window_drag_only()
-        .children(alone.then(|| button("กลับไปที่ห้อง", &icons::BACK)))
+        .children(back)
         .child(
-            text(lang.text("ตั้งค่าห้อง"))
+            text(lang.text(title))
                 .role("heading")
                 .font(look::medium(look::TEXT))
                 .color(on.ink)
@@ -337,281 +474,16 @@ fn head(on: &Ground, alone: bool) -> El {
                 .grow(1.)
                 .w(0.),
         )
-        .children((!alone).then(|| button("ปิดแผง", &icons::CLOSE)))
+        .children(close)
 }
 
 fn part() -> El {
     col().w_full().gap(8.)
 }
 
-fn label(on: &Ground, name: &'static str) -> El {
-    strong(on.lang.text(name), on.ink).a11y_hidden()
-}
-
 /// Why something here was not kept.
 fn wrong(on: &Ground, why: Option<&str>) -> Option<El> {
     why.map(|why| lines(why.to_owned(), on.bad).wrap_anywhere().selectable(true))
-}
-
-/// The faces of those that are in the room, as one picture of it.
-fn faces(s: &Screen, on: &Ground, agents: &[String]) -> El {
-    /// So many have room there.
-    const MANY: usize = 4;
-    const SIZE: f32 = 72.;
-    let some = &agents[..agents.len().min(MANY)];
-    let size = match some.len() {
-        0 | 1 => 44.,
-        2 => 32.,
-        _ => 26.,
-    };
-    let face = |id: &String| agents::face(s, Some(id), id, size);
-    let all = some.chunks(2).map(|two| row().gap(4.).children(two.iter().map(face)));
-    col()
-        .size(SIZE, SIZE)
-        .center()
-        .gap(4.)
-        .radius(look::radius::CARD)
-        .fill(on.said())
-        .a11y_hidden()
-        .children(all)
-}
-
-fn name(s: &Screen, on: &Ground, item: &RoomItem, will_be: &RoomSave) -> El {
-    let lang = on.lang;
-    let why = s.room.settings.wrong(&item.id, Place::Name);
-    let input = s.settings_name(item, |edit| {
-        TextInput::new(edit)
-            .label(lang.text("ชื่อห้อง"))
-            .description(why.unwrap_or_default().to_owned())
-            .invalid(why.is_some())
-            .width(None)
-            .on_edit_opt(Screen::settings_name_edit)
-            .on_change(|s: &mut Screen, _: &mut Tx| {
-                s.room.settings.wrong.take_if(|(_, place, _)| *place == Place::Name);
-            })
-            .on_submit(Screen::names_the_room)
-            .on_focus_change(|s: &mut Screen, focused, tx: &mut Tx| {
-                if !focused {
-                    s.names_the_room(tx);
-                }
-            })
-    });
-    let name = part()
-        .grow(1.)
-        .w(0.)
-        .child(label(on, "ชื่อห้อง"))
-        .child(parts::field(on, input).key(NAME).w_full())
-        .children(wrong(on, why));
-    row()
-        .w_full()
-        .gap(16.)
-        .items_start()
-        .child(faces(s, on, &will_be.agents))
-        .child(name)
-}
-
-fn folder(s: &Screen, on: &Ground, item: &RoomItem) -> El {
-    part()
-        .child(label(on, words::FOLDER))
-        .child(parts::folder_text(
-            on,
-            "room-settings-folder",
-            &tilde(&item.folder, &s.home),
-        ))
-        .child(lines(on.lang.text("เปลี่ยนโฟลเดอร์ของห้องที่สร้างแล้วไม่ได้"), on.mute))
-}
-
-fn members(s: &Screen, on: &Ground, room: &RoomView, will_be: &RoomSave, touch: bool) -> El {
-    let lang = on.lang;
-    let settings = &s.room.settings;
-    let all = will_be.agents.iter().map(|id| member(s, on, room, will_be, id, touch));
-    let adds = settings.adds;
-    let add = row()
-        .key(ADDS)
-        .role("button")
-        .label(lang.text("เพิ่มสมาชิก"))
-        .expanded(adds)
-        .focusable(true)
-        .tab_always(true)
-        .w_full()
-        .h(44.)
-        .px(AROUND)
-        .gap(10.)
-        .items_center()
-        .radius(look::radius::CONTROL)
-        .focus_ring(2., -2., on.focus())
-        .hover(on.hover())
-        .press(on.press())
-        .on_press(|s: &mut Screen| s.room.settings.adds = !s.room.settings.adds)
-        .child(
-            el().size(28., 28.)
-                .center()
-                .radius(14.)
-                .fill(on.said())
-                .child(rune::icon(&icons::NEW, 16.).color(on.icon_mute()).a11y_hidden()),
-        )
-        .child(line(lang.text("เพิ่มสมาชิก"), on.ink).grow(1.).w(0.))
-        .child(
-            rune::icon(if adds { &icons::UNFOLDED } else { &icons::FOLD }, 14.)
-                .color(on.icon_mute())
-                .a11y_hidden(),
-        );
-    part()
-        .child(
-            row()
-                .w_full()
-                .px(AROUND)
-                .items_center()
-                .child(strong(lang.text("สมาชิก"), on.ink).role("heading").grow(1.))
-                .child(small(format!("{}/{MOST}", will_be.agents.len()), on.mute)),
-        )
-        .child(
-            col()
-                .w_full()
-                .children(all)
-                .child(add)
-                .children(adds.then(|| others(s, on, room.item, will_be))),
-        )
-        .children(wrong(on, settings.wrong(&room.item.id, Place::Members)).map(|why| why.px(AROUND)))
-}
-
-/// What an agent does in the room now, if it does anything.
-fn state(on: &Ground, room: &RoomView, id: &str) -> Option<(&'static str, rune::Color)> {
-    let all = room.now.iter().flat_map(|now| &now.agents);
-    let own: Vec<&AgentNow> = all.filter(|now| now.agent == id).collect();
-    let does = |doing| own.iter().any(|now| now.doing == doing);
-    let (says, ink) = if does(Doing::Waits) {
-        (words::NEEDS_YOU, on.wait)
-    } else if does(Doing::Works) {
-        (words::STEP_RUNS, on.selection())
-    } else if does(Doing::Queued) {
-        ("รอคิว", on.mute)
-    } else {
-        return None;
-    };
-    Some((on.lang.text(says), ink))
-}
-
-fn member(s: &Screen, on: &Ground, room: &RoomView, will_be: &RoomSave, id: &str, touch: bool) -> El {
-    let lang = on.lang;
-    let name = agents::who(s, Some(id), id).0;
-    let leads = will_be.lead == id;
-    let state = state(on, room, id);
-    let about = match (state, leads) {
-        (Some((says, _)), true) => format!("{} · {says}", lang.text("ตัวหลักของห้อง")),
-        (Some((says, _)), false) => says.to_owned(),
-        (None, true) => lang.text("ตัวหลักของห้อง").to_owned(),
-        (None, false) => String::new(),
-    };
-    let own = id.to_owned();
-    let page = row()
-        .key(format!("member-of-room-{id}"))
-        .role("button")
-        .label(name.to_owned())
-        .description(about)
-        .focusable(true)
-        .tab_always(true)
-        .grow(1.)
-        .w(0.)
-        .h_full()
-        .gap(10.)
-        .items_center()
-        .focus_ring(2., -2., on.focus())
-        .radius(look::radius::CONTROL)
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.open_agent(&own, tx.by_keys(), tx))
-        .child(agents::face(s, Some(id), id, 28.))
-        .child(line(name.to_owned(), on.ink).truncate_fade().shrink().min_w(0.))
-        .children(leads.then(|| rune::icon(&icons::LEAD, 16.).color(on.wait).a11y_hidden()))
-        .children(state.map(|(says, ink)| {
-            row()
-                .gap(6.)
-                .items_center()
-                .a11y_hidden()
-                .child(el().size(6., 6.).radius(3.).fill(ink))
-                .child(small(says, on.mute))
-        }));
-    let rest = if touch { 1. } else { 0. };
-    let (of, own) = (room.item.id.clone(), id.to_owned());
-    let lead = (!leads).then(|| {
-        parts::button(on, Kind::Plain, lang.lets_lead(name))
-            .ghost()
-            .round(&icons::LEAD)
-            .on_press(move |s: &mut Screen, tx: &mut Tx| s.changes_room(of.clone(), Change::Lead(own.clone()), tx))
-            .build()
-            .group_opacity(rest, 1.)
-    });
-    let (of, own) = (room.item.id.clone(), id.to_owned());
-    let out = (will_be.agents.len() > 1).then(|| {
-        parts::button(on, Kind::Plain, lang.takes_out(name))
-            .ghost()
-            .round(&icons::CLOSE)
-            .on_press(move |s: &mut Screen, tx: &mut Tx| s.takes_out(of.clone(), own.clone(), tx))
-            .build()
-            .group_opacity(rest, 1.)
-    });
-    row()
-        .key(format!("member-row-{id}"))
-        .w_full()
-        .h(44.)
-        .px(AROUND)
-        .gap(4.)
-        .items_center()
-        .hover_group()
-        .radius(look::radius::CONTROL)
-        .hover(on.hover())
-        .child(page)
-        .children(lead)
-        .children(out)
-}
-
-/// Those that can come into the room.
-fn others(s: &Screen, on: &Ground, item: &RoomItem, will_be: &RoomSave) -> El {
-    let lang = on.lang;
-    let full = will_be.agents.len() >= MOST;
-    let ids = offered(s).into_iter().filter(|id| !will_be.agents.contains(id));
-    let all: Vec<El> = ids.map(|id| other(s, on, item, &id, full)).collect();
-    let says = if full {
-        Some("ห้องมีได้ไม่เกิน 8 ตัว")
-    } else if all.is_empty() {
-        Some("เอเจนต์ทุกตัวอยู่ในห้องนี้แล้ว")
-    } else {
-        None
-    };
-    col()
-        .key("room-others")
-        .role("group")
-        .label(lang.text("เอเจนต์ที่เพิ่มได้"))
-        .w_full()
-        .children(says.map(|says| small(lang.text(says), on.mute).wrap().w_full().px(AROUND).py(6.)))
-        .children(all)
-}
-
-fn other(s: &Screen, on: &Ground, item: &RoomItem, id: &str, off: bool) -> El {
-    let (of, own) = (item.id.clone(), id.to_owned());
-    let name = agents::who(s, Some(id), id).0;
-    let row = row()
-        .key(format!("adds-{id}"))
-        .role("button")
-        .label(name.to_owned())
-        .w_full()
-        .h(40.)
-        .pl(26.)
-        .pr(8.)
-        .gap(10.)
-        .items_center()
-        .radius(look::radius::CONTROL)
-        .child(agents::face(s, Some(id), id, 22.))
-        .child(line(name.to_owned(), on.ink).truncate_fade().grow(1.).w(0.))
-        .child(rune::icon(&icons::NEW, 16.).color(on.icon_mute()).a11y_hidden());
-    if off {
-        return row.disabled(true).opacity(0.45);
-    }
-    row.focusable(true)
-        .tab_always(true)
-        .focus_ring(2., -2., on.focus())
-        .hover(on.hover())
-        .press(on.press())
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.changes_room(of.clone(), Change::In(own.clone()), tx))
 }
 
 fn goes(on: &Ground, item: &RoomItem) -> El {

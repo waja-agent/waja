@@ -161,6 +161,11 @@ impl RoomView<'_> {
         self.item.rests && self.now.is_none_or(|now| now.agents.is_empty())
     }
 
+    /// The agents that have not answered another one, which waits for the user to say what comes of it.
+    pub fn silent(&self) -> &[String] {
+        self.now.map_or(&[], |now| &now.silent)
+    }
+
     /// Whether there is nobody to write to.
     pub fn is_only_read(&self) -> bool {
         self.item.lead.is_none() || self.item.broken.is_some()
@@ -185,6 +190,11 @@ impl Shell {
     /// Who runs the rooms.
     pub fn rooms_in(&self) -> &RoomsIn {
         &self.rooms.place
+    }
+
+    /// Whether whoever runs the rooms follows what is set for them.
+    pub fn rooms_follow(&self) -> bool {
+        self.rooms.place != RoomsIn::OldKeeper
     }
 
     /// The room in the window.
@@ -441,6 +451,15 @@ impl Shell {
         }
         let rights = self.settings.rights();
         self.order_room(&id.clone(), ToKeeper::RoomGoOn { room: id, rights }, way);
+    }
+
+    pub(super) fn answer_room(&mut self, id: String, agent: String, again: bool, way: &mut Way) {
+        let order = ToKeeper::RoomAnswer {
+            room: id.clone(),
+            agent,
+            again,
+        };
+        self.order_room(&id, order, way);
     }
 
     fn order_room(&mut self, id: &str, order: ToKeeper, way: &mut Way) {

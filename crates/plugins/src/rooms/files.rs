@@ -14,7 +14,7 @@ use waja_core::config::Settings;
 use waja_core::{App, paths};
 use waja_ext::agents::{AGENT, files as agents};
 use waja_ext::{agent, chat, session};
-use waja_protocol::{BoardLine, LineEnd, LineKind, RoomSave, ThreadItem, ThreadState};
+use waja_protocol::{BoardLine, LineEnd, LineKind, RoomRules, RoomSave, ThreadItem, ThreadState};
 use waja_util::fs::{append_line, create_private_dir, set_private, write_atomic};
 use waja_util::id::{random_hex, random_id};
 use waja_util::{Error, Result};
@@ -40,6 +40,8 @@ pub struct Room {
     pub agents: Vec<String>,
     /// Who answers a message that calls nobody. `None` when no agent is left.
     pub lead: Option<String>,
+    /// What the user has set for it beside that.
+    pub rules: RoomRules,
 }
 
 fn wrong(why: impl Into<String>) -> Error {
@@ -97,10 +99,12 @@ pub fn load(app: &App, id: &str) -> Result<Room> {
     if value["v"].as_f64().is_some_and(|v| v > 1.0) {
         return Err(wrong("room.json was written by a newer Waja"));
     }
-    read(id, &value).ok_or_else(|| wrong("room.json cannot be used"))
+    let rules = value.as_object().map(|value| RoomRules::read("room.json", value));
+    let rules = rules.unwrap_or_else(|| Ok(RoomRules::default())).map_err(wrong)?;
+    read(id, &value, rules).ok_or_else(|| wrong("room.json cannot be used"))
 }
 
-fn read(id: &str, value: &Value) -> Option<Room> {
+fn read(id: &str, value: &Value, rules: RoomRules) -> Option<Room> {
     let ids = value["agents"].as_array()?.iter();
     let agents: Vec<String> = ids.map(|id| id.as_str().map(str::to_string)).collect::<Option<_>>()?;
     let lead = match &value["lead"] {
@@ -118,6 +122,7 @@ fn read(id: &str, value: &Value) -> Option<Room> {
         folder: value["folder"].as_str()?.into(),
         agents,
         lead,
+        rules,
     })
 }
 
@@ -140,7 +145,13 @@ pub fn all(app: &App) -> Vec<(String, Result<Room>)> {
 }
 
 fn write(app: &App, room: &Room) -> Result<()> {
-    let value = json!({"v": 1, "name": room.name, "folder": room.folder, "agents": room.agents, "lead": room.lead});
+    let mut value = Settings::new();
+    value.insert("v".into(), 1.into());
+    value.insert("name".into(), room.name.as_str().into());
+    value.insert("folder".into(), room.folder.display().to_string().into());
+    value.insert("agents".into(), room.agents.clone().into());
+    value.insert("lead".into(), room.lead.clone().into());
+    room.rules.write(&mut value);
     let file = folder(app, &room.id)?.join("room.json");
     write_atomic(&file, serde_json::to_string_pretty(&value)?.as_bytes())?;
     set_private(&file)
@@ -190,12 +201,26 @@ pub fn save(app: &App, id: Option<&str>, save: &RoomSave) -> Result<Room> {
         }
         _ => {}
     }
+    let before = old.as_ref().map(|old| old.rules.clone()).unwrap_or_default();
+    let mut rules = before.clone();
+    save.rules.clone().makes(&mut rules);
+    rules.check().map_err(wrong)?;
+    for (at, more) in rules.folders.iter().enumerate() {
+        if Path::new(more) == folder || rules.folders[..at].contains(more) {
+            return Err(wrong(format!("The folder {more} is in the room already")));
+        }
+        // one that is gone since may stay: nothing else can be changed otherwise
+        if !before.folders.contains(more) && !Path::new(more).is_dir() {
+            return Err(wrong(format!("The folder {more} is not there")));
+        }
+    }
     let room = Room {
         id: old.as_ref().map_or_else(|| random_id(10), |old| old.id.clone()),
         name,
         folder: folder.into(),
         agents: save.agents.clone(),
         lead: Some(save.lead.clone()),
+        rules,
     };
     if old.is_none() {
         private(&root(app))?;

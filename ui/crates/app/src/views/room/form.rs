@@ -3,7 +3,7 @@
 
 use rune::{Color, El, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row};
 use rune_kit::{Dialog, ScrollBar, TextInput};
-use waja_protocol::RoomSave;
+use waja_protocol::{RoomChange, RoomSave};
 
 use crate::card::tilde;
 use crate::look::{self, Ground};
@@ -93,6 +93,7 @@ impl Form {
             folder: self.folder.clone(),
             agents: self.agents.clone(),
             lead: self.lead().unwrap_or_default().to_owned(),
+            rules: RoomChange::default(),
         }
     }
 
@@ -125,10 +126,8 @@ impl Screen {
         let forms = &mut self.room.forms;
         if forms.form.as_ref().is_none_or(|form| form.holds() == form.began) {
             forms.form = Some(Form::new(RoomSave {
-                name: String::new(),
                 folder,
-                agents: vec![],
-                lead: String::new(),
+                ..RoomSave::default()
             }));
         }
         forms.open = true;
@@ -195,6 +194,7 @@ pub(in crate::views) fn form_of(s: &mut Screen, name: &str, folder: &str, agents
         folder: folder.into(),
         agents: agents.iter().map(|id| (*id).to_owned()).collect(),
         lead: lead.into(),
+        rules: RoomChange::default(),
     };
     s.room.forms.form = Some(Form::new(began));
     s.room.forms.open = true;

@@ -20,6 +20,7 @@ use waja_util::FileLock;
 use crate::link::*;
 use crate::machine::{LIMIT, Machine, configure, kill, text};
 
+mod rules;
 mod threads;
 
 // ---- a room with agents that a model plays ----

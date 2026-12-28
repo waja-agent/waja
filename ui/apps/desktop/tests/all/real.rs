@@ -1361,6 +1361,7 @@ fn a_room_of_an_app_without_a_keeper_works_and_ends_with_it() {
         folder: machine.work(),
         lead: agents[1].clone(),
         agents: agents.to_vec(),
+        rules: Default::default(),
     };
     let room = decode_query(&machine.run(Call::SaveRoom { id: None, save }).unwrap());
     let Ok(Query::Room(room)) = room else {

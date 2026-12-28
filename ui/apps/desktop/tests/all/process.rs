@@ -1146,6 +1146,7 @@ fn what_is_done_with_rooms_goes_over_the_input() {
         folder: "/Users/ann/sales".into(),
         agents: vec!["ann".into(), "ben".into()],
         lead: "ben".into(),
+        rules: Default::default(),
     };
     let form = "{\"name\":\"งานขาย\",\"folder\":\"/Users/ann/sales\",\"agents\":[\"ann\",\"ben\"],\"lead\":\"ben\"}\n";
     let new = Call::SaveRoom {

@@ -6,7 +6,7 @@ use crate::{
     look::{self, Ground},
     views::{
         agents::name_of,
-        art, crew,
+        art,
         parts::{self, Kind, icons, lines, small, strong},
         picker::{self, EFFORT, Sub},
         setup::switch,
@@ -14,7 +14,7 @@ use crate::{
     },
     words,
 };
-use rune::{Color, El, FocusGroupMove, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, TextArea, TextAreaMetrics, TextInput};
 use waja_protocol::{AgentItem, Files, Runs};
 
@@ -41,10 +41,6 @@ const BELOW: f32 = 20.;
 const FIELDS: f32 = 310.;
 const LEAST: f32 = 180.;
 const USUAL: f32 = 220.;
-
-/// The names of [`art::FACES_OF`] and of [`art::TINTS`].
-const FACES: [&str; 4] = ["กระต่าย", "แมว", "หมี", "จิ้งจอก"];
-const COLORS: [&str; 8] = ["แดงอิฐ", "ส้ม", "เขียว", "เขียวอมฟ้า", "ฟ้า", "น้ำเงิน", "ม่วง", "เทา"];
 
 /// So many agents can be begun from with one press, all in one line. The others are in a list.
 fn beside(wide: f32) -> usize {
@@ -389,7 +385,6 @@ fn draft(on: &Ground, form: &Form) -> El {
 
 /// The face and the colour: what is chosen, large, and what can be.
 fn looks(s: &Screen, on: &Ground, form: &Form, wide: f32) -> El {
-    let lang = on.lang;
     let narrow = wide < NARROW;
     let look = &form.settings.look;
     let id = form.id.as_deref();
@@ -410,64 +405,19 @@ fn looks(s: &Screen, on: &Ground, form: &Form, wide: f32) -> El {
             .a11y_hidden()
             .child(rune::icon(&icons::BOT, size * 0.4).color(on.icon_mute()))
     };
-    let radio = |name: &'static str, key: String, checked: bool| {
-        el().key(key)
-            .role("radio")
-            .label(lang.text(name))
-            .checked(checked)
-            .focusable(true)
-            .tab_always(true)
-            .center()
-    };
-    let faces = FACES.iter().enumerate().map(|(n, name)| {
-        let is = face == Some(n);
-        let ring = if is { on.selection() } else { Color::TRANSPARENT };
-        radio(name, format!("face-{n}"), is)
-            .size(44., 44.)
-            .radius(look::radius::FIELD)
-            .border(2., ring)
-            .hover_fill(on.touched(on.paper))
-            .on_press(move |s: &mut Screen| s.choose_look(Some(n), None))
-            .child(crew::face(&s.crew, n, 34.))
-    });
-    let (button, disc) = if narrow { (28., 20.) } else { (32., 24.) };
-    let colors = COLORS.iter().enumerate().map(|(n, name)| {
-        let is = color == Some(n);
-        let ring = if is { on.ink } else { Color::TRANSPARENT };
-        radio(name, format!("color-{n}"), is)
-            .size(button, button)
-            .radius(button / 2.)
-            .border(2., ring)
-            .hover_fill(on.touched(on.paper))
-            .on_press(move |s: &mut Screen| s.choose_look(None, Some(n)))
-            .child(art::disc(n, disc))
-    });
-    let group = |name: &'static str| {
-        row()
-            .role("radiogroup")
-            .label(lang.text(name))
-            .focus_group()
-            .items_center()
-    };
-    let faces = group("ตัวละคร")
-        .gap(4.)
-        .on_focus_group_move(|s: &mut Screen, to: FocusGroupMove, _: &mut Tx| s.choose_look(Some(to.index), None))
-        .children(faces);
-    let colors = group("สี")
-        .gap(if narrow { 3. } else { 2. })
-        .on_focus_group_move(|s: &mut Screen, to: FocusGroupMove, _: &mut Tx| s.choose_look(None, Some(to.index)))
-        .children(colors);
+    let choices = art::choices(
+        s,
+        on,
+        (face, color),
+        narrow,
+        |s: &mut Screen, face, color, _: &mut Tx| s.choose_look(face, color),
+    );
     row()
         .w_full()
         .gap(if narrow { 12. } else { 14. })
         .items_center()
         .child(now)
-        .child(
-            col()
-                .gap(6.)
-                .child(faces)
-                .child(colors.ml(if narrow { 0. } else { 6. })),
-        )
+        .child(col().gap(6.).children(choices))
 }
 
 // ---- what it can do ----
@@ -629,29 +579,10 @@ fn program(runs: Runs) -> &'static str {
     }
 }
 
-/// A button that opens a list, with what is chosen there on it.
 fn drops(on: &Ground, key: &'static str, name: &str, value: String, open: bool, popup: Popup) -> El {
-    let fill = if open { on.pressed(on.button) } else { on.button };
-    let button = row()
-        .role("button")
-        .label(format!("{value} · {name}"))
-        .focusable(true)
-        .tab_always(true)
-        .h(32.)
-        .max_w(176.)
-        .shrink()
-        .pl(12.)
-        .pr(8.)
-        .gap(6.)
-        .items_center()
-        .radius(look::radius::CONTROL)
-        .fill(fill)
-        .hover_fill(on.touched(fill))
-        .press_fill(on.pressed(fill))
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.opens_popup(popup, tx))
-        .child(strong(value, on.ink).truncate().shrink().min_w(0.))
-        .child(rune::icon(&icons::UNFOLDED, 14.).color(on.icon_mute()).a11y_hidden());
-    Menu::new(key).open(open).trigger(button).build_trigger(&on.kit)
+    parts::drops(on, key, name, value, open, move |s: &mut Screen, tx: &mut Tx| {
+        s.opens_popup(popup, tx)
+    })
 }
 
 pub(in crate::views::agents) fn effort(code: &str) -> &str {

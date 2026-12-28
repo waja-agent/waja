@@ -20,7 +20,7 @@ use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::folder;
 use waja_protocol::keeper::{Held, KeeperSettings, Rights, ToKeeper, encode_to_keeper};
-use waja_protocol::{Allow, PermissionMode, Query, RoomItem, ToWaja, decode_from, encode_query, encode_to};
+use waja_protocol::{Allow, PermissionMode, Query, RoomItem, RoomRules, ToWaja, decode_from, encode_query, encode_to};
 
 use crate::{Folder, until};
 
@@ -2234,6 +2234,7 @@ fn the_rooms_go_through_the_desk() {
         rests: false,
         threads: vec![],
         broken: None,
+        rules: RoomRules::default(),
     };
     let mut b = Bench::started();
     let tell = b

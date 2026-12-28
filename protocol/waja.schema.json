@@ -166,6 +166,10 @@
         "state": { "$ref": "#/$defs/thread_state" },
         "says": { "type": "string", "description": "What it came to last, at most 400 characters." } }
     },
+    "room_look": { "type": "object", "required": ["face", "color"], "description": "How a room is drawn. Missing: the faces of its agents.",
+      "properties": { "face": { "type": "string" }, "color": { "type": "string" } } },
+    "no_reply": { "type": "string", "enum": ["go_on", "retry", "wait"], "description": "What a room does when an agent that another one has asked ends without an answer. go_on: who has asked goes on with what there is. retry: it is tried once more, and then the user is asked. wait: the user is asked. Missing: go_on." },
+    "room_browser": { "type": "string", "enum": ["every", "lead", "none"], "description": "Which agents of a room may use the browser of the app. Missing: every." },
     "room_item": {
       "type": "object", "required": ["id", "name", "folder", "agents", "updated", "last", "rests"],
       "properties": {
@@ -178,6 +182,15 @@
         "last": { "type": "integer", "description": "The seq of the last line, 0 without one." },
         "rests": { "type": "boolean", "description": "Whether the last message of the user has no answer yet. The keeper knows whether one is on its way." },
         "threads": { "type": "array", "items": { "$ref": "#/$defs/thread_item" } },
+        "title": { "type": "string", "description": "What the room is for, in one line of at most 80 characters. Each of title to folders is missing when it is as it is by itself." },
+        "instructions": { "type": "string", "description": "What the user tells every agent of the room, at most 8 KB." },
+        "look": { "$ref": "#/$defs/room_look" },
+        "no_reply": { "$ref": "#/$defs/no_reply" },
+        "at_once": { "type": "integer", "description": "How many turns go on at the same time, 1 to 4. Missing: 4." },
+        "handoffs": { "type": "integer", "enum": [4, 8, 12, 16, 24], "description": "How many turns a message of the user may have. Missing: 12." },
+        "browser": { "$ref": "#/$defs/room_browser" },
+        "memory": { "type": "boolean", "description": "Whether the agents keep notes of the room. Missing: no." },
+        "folders": { "type": "array", "items": { "type": "string" }, "description": "Folders beside its own, at most 8. The agents are told of them. What they may do there is as before." },
         "broken": { "type": "string", "description": "Why its files cannot be used." } }
     },
     "room_now": {
@@ -187,6 +200,7 @@
         "room": { "type": "string" },
         "turns": { "type": "integer", "description": "How many turns the last message of the user has had." },
         "rests": { "type": "boolean", "description": "Whether somebody still owes the user an answer and nobody works on it." },
+        "silent": { "type": "array", "items": { "type": "string" }, "description": "The agents that have not answered another one, which waits until the user says what comes of it with room_answer. Missing: none." },
         "agents": { "type": "array", "description": "Those that have something to do.", "items": {
           "type": "object", "required": ["agent", "doing", "holds_up"],
           "properties": {
@@ -837,6 +851,15 @@
             "last": { "type": "integer" },
             "rests": { "type": "boolean" },
             "threads": { "type": "array", "items": { "$ref": "#/$defs/thread_item" } },
+            "title": { "type": "string", "description": "What the room is for, in one line of at most 80 characters. Each of title to folders is missing when it is as it is by itself." },
+            "instructions": { "type": "string", "description": "What the user tells every agent of the room, at most 8 KB." },
+            "look": { "$ref": "#/$defs/room_look" },
+            "no_reply": { "$ref": "#/$defs/no_reply" },
+            "at_once": { "type": "integer", "description": "How many turns go on at the same time, 1 to 4. Missing: 4." },
+            "handoffs": { "type": "integer", "enum": [4, 8, 12, 16, 24], "description": "How many turns a message of the user may have. Missing: 12." },
+            "browser": { "$ref": "#/$defs/room_browser" },
+            "memory": { "type": "boolean", "description": "Whether the agents keep notes of the room. Missing: no." },
+            "folders": { "type": "array", "items": { "type": "string" }, "description": "Folders beside its own, at most 8. The agents are told of them. What they may do there is as before." },
             "broken": { "type": "string" },
             "lines": { "type": "array", "items": { "$ref": "#/$defs/board_line" } },
             "earlier": { "type": "boolean", "description": "Whether there are lines before these: query room <id> before=<seq> gives them." } } } } },
@@ -938,6 +961,10 @@
           "description": "Those who still owe the user an answer begin again.",
           "type": "object", "required": ["room", "every", "permissions"],
           "properties": { "room": { "type": "string" }, "every": { "type": "boolean" }, "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
+        { "required": ["room_answer"], "properties": { "room_answer": {
+          "description": "What comes of an agent that is in silent of room_now. again: it is asked once more. Else who has asked goes on without it.",
+          "type": "object", "required": ["room", "agent", "again"],
+          "properties": { "room": { "type": "string" }, "agent": { "type": "string" }, "again": { "type": "boolean" } } } } },
         { "required": ["room_stop"], "properties": { "room_stop": {
           "description": "Stop every turn of a room and of its threads, and forget who was to be next.",
           "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
@@ -967,7 +994,8 @@
         { "required": ["welcome"], "properties": { "welcome": {
           "type": "object", "required": ["version", "chats"],
           "properties": { "version": { "type": "string" }, "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } },
-            "rooms": { "type": "boolean", "description": "Whether it runs rooms. Missing: no, and what is said about rooms is lost." } } } } },
+            "rooms": { "type": "boolean", "description": "Whether it runs rooms. Missing: no, and what is said about rooms is lost." },
+            "room_settings": { "type": "boolean", "description": "Whether it follows the settings of a room and knows room_answer. Missing: no." } } } } },
         { "required": ["chats"], "properties": { "chats": {
           "description": "The answer to list. It also comes by itself when a chat that the app has not attached to has changed, as one that the keeper opened for a schedule. A chat whose round has not begun yet is not told: the app may open it.",
           "type": "object", "required": ["chats"],

@@ -8,6 +8,7 @@ use waja_protocol::AppState;
 use super::agents::Go;
 use super::background::{self, Asks};
 use super::parts::{self, Kind, icons};
+use super::room::settings::For;
 use super::still;
 use super::window::Screen;
 use crate::card;
@@ -639,7 +640,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                     .on_press(move |s: &mut Screen, tx: &mut Tx| {
                         s.sure = None;
                         s.open_room(&id, tx);
-                        s.opens_room_settings(false, tx);
+                        s.opens_room_settings(For::Members, tx);
                     });
                 Some(way.build().max_w_frac(1.))
             }))

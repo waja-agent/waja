@@ -400,6 +400,9 @@ pub const SCENES: &[Scene] = &[
     ("window-room-settings", scenes::rooms::settings),
     ("window-room-settings-720", scenes::rooms::settings),
     ("window-room-settings-360", scenes::rooms::settings),
+    ("window-room-settings-look", |s| scenes::rooms::settings_at(s, false)),
+    ("window-room-settings-folders", |s| scenes::rooms::settings_at(s, true)),
+    ("window-room-silent", scenes::rooms::silent),
     ("window-room-follow-up", scenes::rooms::follow_up),
     ("window-room-team", |s| scenes::rooms::team_there(s, TeamView::Office)),
     ("window-room-team-monitor", |s| {
@@ -1327,7 +1330,7 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if event.key == rune::Key::Escape && s.panel_here() == Some(super::panel::Tab::Room) {
-        s.closes_room_settings(tx);
+        s.leaves_room_settings(tx);
         return true;
     }
     if event.key == rune::Key::Escape && s.panel_here().is_some() {

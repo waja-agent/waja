@@ -426,6 +426,44 @@ impl Language {
                 "The folder of a room cannot be changed once it is made"
             }
             "ห้องต้องมีชื่อ" => "A room needs a name",
+            "กลับไปที่ตั้งค่าห้อง" => "Back to room settings",
+            "เปลี่ยนรูปของห้อง" => "Change the picture of the room",
+            "ใช้ใบหน้าของสมาชิก" => "Use the members’ faces",
+            "คำอธิบายห้อง" => "Title",
+            "ห้องนี้มีไว้ทำอะไร" => "What this room is for",
+            "คำอธิบายยาวเกิน 80 ตัวอักษร" => {
+                "The title is longer than 80 characters"
+            }
+            "คำสั่งของห้อง" => "Instructions",
+            "ทุกตัวในห้องทำตาม เริ่มจากงานถัดไป" => {
+                "Every agent here follows them, from its next turn on"
+            }
+            "เช่น ตอบเป็นภาษาไทย และบอกที่มาของตัวเลขเสมอ" => {
+                "Such as: always say where a number comes from"
+            }
+            "คำสั่งของห้องยาวเกิน 8 KB" => {
+                "The instructions are longer than 8 KB"
+            }
+            "เมื่อเอเจนต์ไม่ตอบ" => "No reply from an agent",
+            "ไปต่อด้วยสิ่งที่มี" => "Go on without it",
+            "ลองอีกครั้งแล้วรอฉัน" => "Retry, then wait for me",
+            "รอฉัน" => "Wait for me",
+            "ไปต่อโดยไม่รอ" => "Go on without it",
+            "ทำพร้อมกัน" => "Agents at once",
+            "ส่งต่องานต่อคำขอ" => "Handoffs per request",
+            "ตัวดูแลงานที่เปิดอยู่เป็นรุ่นเก่า ค่าเหล่านี้มีผลหลังเปิด Waja ใหม่" => {
+                "The background keeper is from an earlier version. These settings count once Waja was reopened."
+            }
+            "โฟลเดอร์ของห้อง" => "Folders of the room",
+            "โฟลเดอร์หลัก" => "Main folder",
+            "โฟลเดอร์ที่เพิ่ม" => "Added folders",
+            "เพิ่มโฟลเดอร์" => "Add folder",
+            "โฟลเดอร์นี้อยู่ในห้องแล้ว" => {
+                "This folder is in the room already"
+            }
+            "เอเจนต์รู้ว่ามีโฟลเดอร์เหล่านี้ให้ใช้ สิทธิ์ยังเหมือนเดิม สิ่งที่ต้องถามคุณก่อนก็ยังถาม" => {
+                "The agents know that they can use these folders. Permissions stay as they are: what needs your approval still does."
+            }
             "ชื่อห้องยาวเกิน 80 ตัวอักษร" => {
                 "The name of the room is longer than 80 characters"
             }
@@ -1593,6 +1631,27 @@ impl Language {
         match self.english() {
             true => format!("Settings of room {name}"),
             false => format!("ตั้งค่าห้อง {name}"),
+        }
+    }
+    /// A number that can be chosen, and whether it is the one that counts by itself.
+    pub fn or_usual(self, number: u64, usual: u64) -> String {
+        match (number == usual, self.english()) {
+            (false, _) => number.to_string(),
+            (true, true) => format!("{number} (default)"),
+            (true, false) => format!("{number} (ค่าเริ่มต้น)"),
+        }
+    }
+    /// That an agent has ended without an answer to another one.
+    pub fn has_not_answered(self, name: &str) -> String {
+        match self.english() {
+            true => format!("{name} has not answered"),
+            false => format!("{name} ไม่ได้ตอบ"),
+        }
+    }
+    pub fn takes_folder_out(self, name: &str) -> String {
+        match self.english() {
+            true => format!("Remove the folder {name}"),
+            false => format!("นำโฟลเดอร์ {name} ออก"),
         }
     }
     /// That an agent answers when nobody is called.

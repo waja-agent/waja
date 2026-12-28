@@ -183,6 +183,7 @@ fn an_older_keeper_has_no_rooms() {
         version: "0.2.5".into(),
         chats: vec![],
         rooms: false,
+        room_settings: false,
     };
     assert_eq!(decode_from_keeper(line), Ok(old.clone()));
     assert_eq!(encode_from_keeper(&old), line);
@@ -191,4 +192,89 @@ fn an_older_keeper_has_no_rooms() {
         decode_from_keeper(new),
         Ok(FromKeeper::Welcome { rooms: true, .. })
     ));
+}
+
+fn told_again(room: RoomItem) -> Value {
+    let told: Value = serde_json::from_str(&encode_query(&Query::Rooms(vec![room]))).unwrap();
+    told["rooms"][0].clone()
+}
+
+/// A room as it was told before it had rules.
+fn plain() -> Value {
+    json!({"id": "r1", "name": "n", "folder": "/w", "agents": ["a"], "lead": "a", "updated": 1, "last": 0,
+        "rests": false})
+}
+
+fn item(room: Value) -> Result<RoomItem, String> {
+    match decode_query(&json!({"rooms": [room]}).to_string())? {
+        Query::Rooms(rooms) => Ok(rooms[0].clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_room_without_rules_is_as_it_was() {
+    let read = item(plain()).unwrap();
+    assert_eq!(read.rules, RoomRules::default());
+    let rules = &read.rules;
+    assert_eq!((rules.at_once, rules.handoffs), (4, 12));
+    assert_eq!((rules.no_reply, rules.browser), (NoReply::GoOn, RoomBrowser::Every));
+    assert!(!rules.memory && rules.look.is_none());
+    assert_eq!(told_again(read), plain(), "and is told as before");
+}
+
+#[test]
+fn the_rules_of_a_room_are_read_whole_or_not_at_all() {
+    let rules = json!({"title": "งาน", "instructions": "ตอบสั้น ๆ", "look": {"face": "fox", "color": "teal"},
+        "no_reply": "wait", "at_once": 1, "handoffs": 24, "browser": "none", "memory": true, "folders": ["/d"]});
+    let with = |more: &Value| {
+        let mut room = plain();
+        room.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        room
+    };
+    let read = item(with(&rules)).unwrap();
+    assert_eq!((read.rules.at_once, read.rules.no_reply), (1, NoReply::Wait));
+    assert_eq!(told_again(read), with(&rules));
+    for (field, value) in [
+        ("title", json!("a\nb")),
+        ("title", json!("a".repeat(81))),
+        ("instructions", json!("a".repeat(8193))),
+        ("look", json!({"face": "fox"})),
+        ("no_reply", json!("ask")),
+        ("at_once", json!(0)),
+        ("at_once", json!(5)),
+        ("handoffs", json!(5)),
+        ("browser", json!(true)),
+        ("memory", json!("yes")),
+        ("folders", json!(["data"])),
+        ("folders", json!(vec!["/d"; 9])),
+    ] {
+        let error = item(with(&json!({field: value.clone()}))).unwrap_err();
+        assert!(error.contains(field), "{field} {value}: {error}");
+    }
+}
+
+#[test]
+fn what_is_not_given_in_a_save_stays_and_null_is_as_it_is_by_itself() {
+    let mut save = json!({"name": "n", "folder": "/w", "agents": ["a"], "lead": "a"});
+    let read = |save: &Value| RoomSave::read(save).unwrap();
+    assert_eq!(read(&save).rules, RoomChange::default());
+    assert_eq!(read(&save).value(), save);
+    save["look"] = Value::Null;
+    save["at_once"] = json!(2);
+    save["title"] = json!("");
+    assert_eq!(read(&save).value(), save, "null goes on its way");
+    let mut rules = RoomRules {
+        title: "before".into(),
+        instructions: "stays".into(),
+        look: Some(Look::default()),
+        ..RoomRules::default()
+    };
+    read(&save).rules.makes(&mut rules);
+    let wanted = RoomRules {
+        instructions: "stays".into(),
+        at_once: 2,
+        ..RoomRules::default()
+    };
+    assert_eq!(rules, wanted);
 }

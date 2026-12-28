@@ -20,7 +20,7 @@ use super::composer::{self, Menu, toggle};
 use super::parts::{self, Kind, icons, line, small};
 use super::sure::Sure;
 use super::window::Screen;
-use super::{agents, permissions, talk};
+use super::{agents, art, permissions, talk};
 use crate::card;
 use crate::chat::{Chat, Slot};
 use crate::look::{self, Ground, Look};
@@ -264,6 +264,7 @@ pub fn page(s: &Screen, look: &Look, (wide, high): (f32, f32), (narrow, touch): 
                 .min_h(0.)
                 .child(board::board(s, look, &room, (wide, high), touch)),
         )
+        .children(silent(s, on, &room, margin))
         .children(rests(on, &room, margin))
         .children(notes.into_iter().chain(broken).chain(own))
         .child(
@@ -277,6 +278,8 @@ pub fn page(s: &Screen, look: &Look, (wide, high): (f32, f32), (narrow, touch): 
 fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), inset: f32) -> El {
     /// Below this width the folder has no room beside the name.
     const FOLDER_FROM: f32 = 520.;
+    /// And below this one what the room is for.
+    const TITLE_FROM: f32 = 640.;
     let lang = on.lang;
     let item = room.item;
     let lists = narrow.then(|| {
@@ -303,8 +306,20 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
     let add = parts::button(on, Kind::Plain, lang.text("เพิ่มเอเจนต์"))
         .ghost()
         .round(&icons::NEW)
-        .on_press(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(true, tx))
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(settings::For::Adds, tx))
         .build();
+    let picture = match &item.rules.look {
+        Some(look) => art::agent(s, &item.id, look, 20.),
+        None => rune::icon(&icons::ROOM, 16.).color(on.icon_mute()).a11y_hidden(),
+    };
+    let title = item.rules.title.as_str();
+    let title = (wide >= TITLE_FROM && !title.is_empty()).then(|| {
+        line(parts::honest(title), on.mute)
+            .key("room-title")
+            .truncate_fade()
+            .shrink()
+            .min_w(0.)
+    });
     let faces = item.agents.iter().take(FACES).enumerate().map(|(n, id)| {
         // a gap round each has the ground of the page
         el().size(26., 26.)
@@ -328,7 +343,7 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
         .focus_ring(2., -2., on.focus())
         .hover(on.hover())
         .press(on.press())
-        .on_press(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(false, tx))
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(settings::For::Members, tx))
         .child(row().items_center().children(faces))
         .description(lang.agents_there(item.agents.len()))
         .child(line(item.agents.len().to_string(), on.mute).a11y_hidden());
@@ -358,7 +373,7 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
         .items_center()
         .window_drag_only()
         .children(lists)
-        .child(rune::icon(&icons::ROOM, 16.).color(on.icon_mute()).a11y_hidden())
+        .child(picture)
         .child(
             text(parts::honest(&item.name))
                 .key("title")
@@ -368,6 +383,7 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
                 .truncate_fade()
                 .shrink(),
         )
+        .children(title)
         .children(folder)
         .child(el().grow(1.))
         .child(faces)
@@ -383,6 +399,7 @@ const TO: &str = "room-to";
 pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let Some(room) = s.room_here() else { return };
     let lang = on.lang;
+    settings::overlay(s, on, over);
     match s.studio.composer {
         Some(Menu::Room) => {
             let goes = room.item.id.clone();
@@ -395,7 +412,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .item(
                     MenuItem::new(lang.text("ตั้งค่าห้อง"))
                         .lead(parts::icon(&icons::SLIDERS, on.ink))
-                        .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(false, tx)),
+                        .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(settings::For::All, tx)),
                 )
                 .separator()
                 .item(
@@ -463,6 +480,47 @@ fn rests(on: &Ground, room: &RoomView, margin: f32) -> Option<El> {
     )
 }
 
+/// Those that have not answered another agent, which waits until the user says what comes of it.
+fn silent(s: &Screen, on: &Ground, room: &RoomView, margin: f32) -> Option<El> {
+    if room.silent().is_empty() || room.is_only_read() || room.goes {
+        return None;
+    }
+    let lang = on.lang;
+    let one = |agent: &String| {
+        let name = agents::who(s, Some(agent), agent).0;
+        let button = |says: &'static str, again: bool| {
+            let (room, agent) = (room.item.id.clone(), agent.clone());
+            let button = parts::button(on, Kind::Plain, lang.text(says)).low();
+            let button = button.on_press(move |s: &mut Screen, tx: &mut Tx| {
+                let (room, agent) = (room.clone(), agent.clone());
+                s.act(Action::AnswerRoom { room, agent, again }, tx);
+                tx.focus_when_shown(FIELD, false);
+            });
+            button.build().description(lang.has_not_answered(name))
+        };
+        row()
+            .key(format!("silent-{agent}"))
+            .w_full()
+            .flex_wrap()
+            .gap(8.)
+            .items_center()
+            .child(agents::face(s, Some(agent), agent, 20.))
+            .child(small(lang.has_not_answered(name), on.mute).wrap().shrink().min_w(0.))
+            .child(button(words::AGAIN, true))
+            .child(button("ไปต่อโดยไม่รอ", false))
+    };
+    Some(
+        col()
+            .key("silent")
+            .role("status")
+            .w_full()
+            .px(margin)
+            .pt(4.)
+            .gap(4.)
+            .children(room.silent().iter().map(one)),
+    )
+}
+
 /// How many lines of a message are seen at once.
 fn most_lines(high: f32) -> usize {
     (((high - 380.) / 40.) as usize).clamp(2, 7)
@@ -484,7 +542,7 @@ fn field(s: &Screen, look: &Look, room: &RoomView, high: f32, wide: f32) -> El {
         col().w_full().px(BESIDE).pt(8.).pb(BESIDE).child(what).children(below)
     };
     let below = match s.shell.rooms_in() {
-        RoomsIn::Keeper => None,
+        RoomsIn::Keeper | RoomsIn::OldKeeper => None,
         RoomsIn::App => Some(lang.text("ห้องหยุดเมื่อปิดแอป")),
         // when it was in the way of something, that is told above
         RoomsIn::Nowhere(why) => (room.note != Some(why)).then(|| lang.text(why)),

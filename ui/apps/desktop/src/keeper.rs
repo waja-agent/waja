@@ -84,6 +84,8 @@ struct Now {
     tie: Tie,
     /// Whether the keeper runs rooms.
     has_rooms: bool,
+    /// Whether it follows what is set for a room.
+    has_room_settings: bool,
     /// The program that runs them for this app alone.
     inside: Option<Inside>,
     tell_rooms: Option<TellRooms>,
@@ -166,6 +168,7 @@ impl Keeper {
                 stops: false,
                 tie: Tie::Alone,
                 has_rooms: false,
+                has_room_settings: false,
                 inside: None,
                 tell_rooms: None,
                 told_in: None,
@@ -566,7 +569,13 @@ impl Shared {
     /// The keeper tells something. When the link has nothing more to do for it, why.
     fn hears(&self, line: FromKeeper) -> Option<End> {
         match line {
-            FromKeeper::Welcome { chats, rooms, .. } => {
+            FromKeeper::Welcome {
+                chats,
+                rooms,
+                room_settings,
+                ..
+            } => {
+                self.now().has_room_settings = room_settings;
                 let Some(refused) = self.now().begins(rooms) else {
                     return Some(End::Left);
                 };

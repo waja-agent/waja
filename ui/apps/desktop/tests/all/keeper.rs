@@ -734,7 +734,7 @@ fn whether_it_begins_at_login_is_known_by_the_system_alone() {
 
 // ---- the rooms ----
 
-const WITH_ROOMS: &str = r#"{"welcome":{"version":"1","chats":[],"rooms":true}}"#;
+const WITH_ROOMS: &str = r#"{"welcome":{"version":"1","chats":[],"rooms":true,"room_settings":true}}"#;
 
 fn in_room(text: &str) -> ToKeeper {
     ToKeeper::RoomSay {
@@ -795,6 +795,7 @@ fn a_keeper_that_runs_rooms_gets_what_is_said_there() {
         turns: 1,
         rests: true,
         agents: vec![],
+        silent: vec![],
     };
     let (room, text) = (Some("r1".to_string()), "no".to_string());
     let says = echo(&[
@@ -828,6 +829,18 @@ fn a_keeper_that_runs_rooms_gets_what_is_said_there() {
     until("it is told", || stage.said().len() == 1);
     assert_eq!(stage.said(), [encode_to_keeper(&in_room("hello"))]);
     assert!(stage.lines("inside").is_empty(), "no other program runs them");
+}
+
+/// It runs the rooms, and knows nothing of what can be set for one.
+#[test]
+fn a_keeper_from_before_the_settings_of_a_room_is_told_of() {
+    let before = r#"{"welcome":{"version":"1","chats":[],"rooms":true}}"#;
+    let stage = Stage::new(&System::with_key(KEY), &format!("echo '{before}'; {LISTENS}"), NONE);
+    assert_eq!(stage.tie(), Tie::Kept);
+    stage.hears(&RoomNews::In(RoomsIn::OldKeeper));
+    assert_eq!(stage.keeper().room(&in_room("hello")), Ok(()));
+    until("it is told", || !stage.said().is_empty());
+    assert_eq!(stage.said(), [encode_to_keeper(&in_room("hello"))]);
 }
 
 /// What it does not know it would drop without a word, and the message would be lost.

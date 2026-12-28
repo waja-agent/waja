@@ -4,6 +4,7 @@
 
 use waja_app::port::{RoomNews, RoomsIn};
 use waja_app::words;
+use waja_protocol::RoomNow;
 use waja_protocol::keeper::Held;
 
 use super::*;
@@ -44,7 +45,8 @@ impl Now {
     /// Who runs the rooms. `None` as long as nobody knows whether there will be a keeper.
     fn rooms_in(&self) -> Option<RoomsIn> {
         match (self.stands, self.tie) {
-            (Stands::Kept, _) if self.has_rooms => Some(RoomsIn::Keeper),
+            (Stands::Kept, _) if self.has_rooms && self.has_room_settings => Some(RoomsIn::Keeper),
+            (Stands::Kept, _) if self.has_rooms => Some(RoomsIn::OldKeeper),
             (Stands::Kept, _) => Some(RoomsIn::Nowhere(words::ROOMS_AFTER_OLDER.into())),
             (Stands::Apart, _) if self.inside.is_some() => Some(RoomsIn::App),
             (Stands::Apart, Tie::Refused { .. }) => Some(RoomsIn::Nowhere(words::LOST_WAITS.into())),
@@ -87,7 +89,7 @@ impl Shared {
     pub(super) fn room(self: &Arc<Self>, order: &ToKeeper) -> Result<(), String> {
         let mut now = self.now();
         match now.rooms_in() {
-            Some(RoomsIn::Keeper) => {
+            Some(RoomsIn::Keeper | RoomsIn::OldKeeper) => {
                 now.say(order);
                 return Ok(());
             }
@@ -206,7 +208,8 @@ impl Shared {
                     })
                 }
                 FromKeeper::Rooms(rooms) => {
-                    inside.works = rooms.iter().any(|room| !room.agents.is_empty());
+                    let goes_on = |room: &RoomNow| !room.agents.is_empty() || !room.silent.is_empty();
+                    inside.works = rooms.iter().any(goes_on);
                     inside.asked = false;
                     None
                 }

@@ -374,6 +374,7 @@ impl Host {
                 version: self.version.clone(),
                 chats: self.held(),
                 rooms: true,
+                room_settings: true,
             });
             self.others_changed();
             self.tell_rooms();
@@ -509,6 +510,7 @@ impl Host {
             ToKeeper::RoomSay { .. }
             | ToKeeper::RoomThread(_)
             | ToKeeper::RoomGoOn { .. }
+            | ToKeeper::RoomAnswer { .. }
             | ToKeeper::RoomStop { .. }
             | ToKeeper::RoomClose { .. }
             | ToKeeper::RoomsChanged {} => self.room_order(line),

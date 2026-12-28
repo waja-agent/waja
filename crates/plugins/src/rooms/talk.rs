@@ -6,13 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use waja_protocol::{LineKind, RoomCause};
+use waja_protocol::{LineKind, NoReply, RoomCause};
 
 /// How often an agent asks the same one, for one message of the user.
 pub const SAME: usize = 3;
 /// How many questions may stand on each other.
 pub const DEEP: usize = 3;
-/// How many turns a message of the user may have. When something was cut off, one more sums up.
+/// How many turns a message of the user may have by itself. When something was cut off, one more sums up.
 pub const TURNS: usize = 12;
 
 pub type Task = u64;
@@ -73,6 +73,8 @@ struct Work {
     waits: usize,
     /// The lines that it has not been told of.
     news: Vec<u64>,
+    /// Whether it was tried once more by itself.
+    again: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,10 +83,20 @@ enum Stage {
     Ready(u64),
     Works,
     Sleeps,
+    /// It has not answered, and the user is to say what comes of that. With the line that says how it ended.
+    Silent(Option<u64>),
+}
+
+impl Work {
+    /// It is asked anew from here on.
+    fn begins(&mut self, since: u64) {
+        (self.stage, self.cause) = (Stage::Ready(since), RoomCause::Question);
+        self.news = vec![self.asked];
+    }
 }
 
 /// The tasks of one room.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Talk {
     lead: Option<String>,
     works: Vec<Work>,
@@ -92,6 +104,9 @@ pub struct Talk {
     /// The last message of the user, and what it has had.
     message: u64,
     turns: usize,
+    /// How many of them there may be.
+    most: usize,
+    no_reply: NoReply,
     asked: BTreeMap<(String, String), usize>,
     /// Whether something was cut off that nobody has summed up yet.
     cut: bool,
@@ -101,7 +116,24 @@ impl Talk {
     pub fn new(lead: Option<String>) -> Talk {
         Talk {
             lead,
-            ..Talk::default()
+            works: Vec::new(),
+            count: 0,
+            message: 0,
+            turns: 0,
+            most: TURNS,
+            no_reply: NoReply::GoOn,
+            asked: BTreeMap::new(),
+            cut: false,
+        }
+    }
+
+    /// What the user has set: how many turns a message may have, and what comes of one that does not answer.
+    pub fn rules(&mut self, handoffs: usize, no_reply: NoReply) {
+        (self.most, self.no_reply) = (handoffs, no_reply);
+        if no_reply == NoReply::GoOn {
+            for (task, _) in self.silent() {
+                self.answer(task, false);
+            }
         }
     }
 
@@ -138,6 +170,7 @@ impl Talk {
             cause,
             waits: 0,
             news: vec![asked],
+            again: false,
         });
     }
 
@@ -166,7 +199,7 @@ impl Talk {
             Err(Cut::Deep)
         } else if times.is_some_and(|times| *times >= SAME) {
             Err(Cut::Same)
-        } else if self.turns >= TURNS {
+        } else if self.turns >= self.most {
             Err(Cut::Turns)
         } else {
             Ok(())
@@ -191,7 +224,7 @@ impl Talk {
     pub fn may_thread(&self, task: Task) -> Result<(), Cut> {
         match self.find(task) {
             Some(work) if work.cause == RoomCause::SumUp => Err(Cut::SumUp),
-            Some(_) if self.turns < TURNS => Ok(()),
+            Some(_) if self.turns < self.most => Ok(()),
             _ => Err(Cut::Turns),
         }
     }
@@ -205,7 +238,7 @@ impl Talk {
         let mut ready: Vec<(u64, &Work)> = Vec::new();
         for work in &self.works {
             let Stage::Ready(since) = work.stage else { continue };
-            let ends = self.turns >= TURNS && work.cause != RoomCause::SumUp;
+            let ends = self.turns >= self.most && work.cause != RoomCause::SumUp;
             if ends || self.works(&work.agent) {
                 continue;
             }
@@ -276,15 +309,62 @@ impl Talk {
             work.stage = Stage::Sleeps;
         } else if end == End::Said && !work.news.is_empty() {
             (work.stage, work.cause) = (Stage::Ready(since), RoomCause::Replies);
+        } else if end == End::Failed && self.is_awaited(at) && self.turns < self.most {
+            self.fails(at, since, seq);
         } else {
             let work = self.works.remove(at);
-            self.answer(&work, since, seq);
+            self.answers(&work, since, seq);
         }
         self.settle();
     }
 
+    /// Whether another agent waits for the answer of this one, and more than its end is to come of it.
+    fn is_awaited(&self, at: usize) -> bool {
+        let work = &self.works[at];
+        let asker = work.asker.as_ref().and_then(|(task, _)| self.find(*task));
+        asker.is_some() && self.no_reply != NoReply::GoOn
+    }
+
+    /// It has not answered: it is tried once more, or the user is asked.
+    fn fails(&mut self, at: usize, since: u64, seq: Option<u64>) {
+        let tries = self.no_reply == NoReply::Retry && !self.works[at].again;
+        let work = &mut self.works[at];
+        // what it had asked itself is answered to nobody any more
+        work.id = since;
+        work.waits = 0;
+        work.stage = Stage::Silent(seq);
+        if tries {
+            work.again = true;
+            work.begins(since);
+        }
+    }
+
+    /// Those that have not answered another one, which waits until the user says what comes of it.
+    pub fn silent(&self) -> Vec<(Task, String)> {
+        let silent = self.works.iter().filter(|work| matches!(work.stage, Stage::Silent(_)));
+        silent.map(|work| (work.id, work.agent.clone())).collect()
+    }
+
+    /// What comes of one that is silent: it is asked `again`, or who has asked goes on without it.
+    pub fn answer(&mut self, task: Task, again: bool) {
+        let Some(at) = self.works.iter().position(|work| work.id == task) else {
+            return;
+        };
+        let Stage::Silent(seq) = self.works[at].stage else {
+            return;
+        };
+        let since = self.next();
+        if again {
+            self.works[at].begins(since);
+            return;
+        }
+        let work = self.works.remove(at);
+        self.answers(&work, since, seq);
+        self.settle();
+    }
+
     /// The one that asked for it gets its answer, and goes on when it was the last one that is missing.
-    fn answer(&mut self, work: &Work, since: u64, seq: Option<u64>) {
+    fn answers(&mut self, work: &Work, since: u64, seq: Option<u64>) {
         let Some((asker, _)) = &work.asker else { return };
         let Some(asker) = self.find_mut(*asker) else { return };
         asker.waits = asker.waits.saturating_sub(1);
@@ -296,11 +376,18 @@ impl Talk {
 
     /// When nobody works any more: what has no turn left is given up, and what was cut off is summed up.
     fn settle(&mut self) {
+        // nobody waits for the answer of a silent one whose asker is over
+        while let Some(at) = self.works.iter().position(|work| {
+            let asker = work.asker.as_ref().and_then(|(task, _)| self.find(*task));
+            matches!(work.stage, Stage::Silent(_)) && asker.is_none()
+        }) {
+            self.works.remove(at);
+        }
         if self.works.iter().any(|work| work.stage == Stage::Works) {
             return;
         }
         let sums = |work: &Work| work.cause == RoomCause::SumUp;
-        if self.turns >= TURNS && self.works.iter().any(|work| !sums(work)) {
+        if self.turns >= self.most && self.works.iter().any(|work| !sums(work)) {
             self.works.retain(sums);
             self.cut = true;
         }
@@ -336,5 +423,11 @@ impl Talk {
 
     pub fn goes_on(&self) -> bool {
         !self.works.is_empty()
+    }
+
+    /// Whether nothing happens until the user does something.
+    pub fn rests(&self) -> bool {
+        let goes = |work: &Work| matches!(work.stage, Stage::Works | Stage::Ready(_));
+        !self.works.iter().any(goes)
     }
 }

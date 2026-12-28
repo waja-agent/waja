@@ -2,8 +2,8 @@
 
 use waja_protocol::keeper::Held;
 use waja_protocol::{
-    AgentNow, BoardLine, ChatItem, Doing, LineEnd, LineKind, Query, RoomDetail, RoomItem, RoomNow, ThreadItem,
-    ThreadState, encode_query,
+    AgentNow, BoardLine, ChatItem, Doing, LineEnd, LineKind, NoReply, Query, RoomDetail, RoomItem, RoomNow, RoomRules,
+    ThreadItem, ThreadState, encode_query,
 };
 
 use super::{
@@ -24,9 +24,7 @@ fn item(id: &str, name: &str, folder: &str, agents: &[&str], last: u64) -> RoomI
         lead: agents.first().map(|id| (*id).to_owned()),
         updated: 1_800_000_000,
         last,
-        rests: false,
-        threads: vec![],
-        broken: None,
+        ..RoomItem::default()
     }
 }
 
@@ -123,6 +121,7 @@ impl Play<'_> {
             turns: 4,
             rests: false,
             agents,
+            silent: vec![],
         }]));
     }
 
@@ -233,7 +232,11 @@ fn with_rooms(s: &mut Screen) -> (Play<'_>, RoomItem) {
 /// One agent works, and another one waits until it is done with the files.
 pub fn room(s: &mut Screen) {
     let (mut p, sales) = with_rooms(s);
-    p.opens(&sales, talk());
+    works(&mut p, &sales);
+}
+
+fn works(p: &mut Play, sales: &RoomItem) {
+    p.opens(sales, talk());
     p.does(vec![
         now("designer", Doing::Works, None, 1),
         now("writer", Doing::Queued, Some("designer"), 0),
@@ -285,8 +288,40 @@ pub fn team(s: &mut Screen) {
 
 /// The settings of the room beside it, with those that can be added, while two agents have something to do.
 pub fn settings(s: &mut Screen) {
-    room(s);
-    room::settings::opened(s);
+    room::settings::opened(with_rules(s));
+}
+
+/// The same with the faces and colours that the room can have, or with its folders.
+pub fn settings_at(s: &mut Screen, folders: bool) {
+    room::settings::opened_at(with_rules(s), folders);
+}
+
+/// The room, for which the user has set something.
+fn with_rules(s: &mut Screen) -> &mut Screen {
+    let (mut p, sales) = with_rooms(s);
+    let rules = RoomRules {
+        title: "ยอดขายรายเดือนของทุกสาขา".into(),
+        instructions: "ตอบเป็นภาษาไทย\nตัวเลขทุกตัวบอกว่ามาจากไฟล์ไหน".into(),
+        no_reply: NoReply::Retry,
+        folders: vec!["/Users/me/Waja/เป้า-2569".into()],
+        ..RoomRules::default()
+    };
+    works(&mut p, &RoomItem { rules, ..sales });
+    p.s
+}
+
+/// An agent has not answered another one, which waits for the user.
+pub fn silent(s: &mut Screen) {
+    let (mut p, sales) = with_rooms(s);
+    let mut lines = talk();
+    lines.truncate(2);
+    p.opens(&sales, lines);
+    p.rooms(RoomNews::Now(vec![RoomNow {
+        room: "r1".into(),
+        turns: 2,
+        silent: vec!["analyst".into()],
+        ..RoomNow::default()
+    }]));
 }
 
 /// The room is quiet, and something is suggested for the field.

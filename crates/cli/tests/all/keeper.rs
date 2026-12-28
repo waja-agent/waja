@@ -246,8 +246,14 @@ impl Served {
     fn welcome(&mut self, more: &[FromKeeper]) {
         let version = env!("CARGO_PKG_VERSION").into();
         let chats = vec![];
-        let rooms = false;
-        self.say(&[&[FromKeeper::Welcome { version, chats, rooms }], more].concat());
+        let (rooms, room_settings) = (false, false);
+        let welcome = FromKeeper::Welcome {
+            version,
+            chats,
+            rooms,
+            room_settings,
+        };
+        self.say(&[&[welcome], more].concat());
     }
 
     fn hear(&mut self) -> ToKeeper {

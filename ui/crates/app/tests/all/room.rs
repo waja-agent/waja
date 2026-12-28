@@ -7,8 +7,8 @@ use waja_app::views::window::{Talk, TeamView};
 use waja_app::words;
 use waja_protocol::keeper::{Held, NewThread, ToKeeper};
 use waja_protocol::{
-    AgentItem, AgentNow, AgentSettings, Allow, BoardLine, ChatItem, Doing, Item, LineEnd, LineKind, PermissionMode,
-    Query, RoomDetail, RoomItem, RoomNow, RoomSave, ThreadItem, ThreadState, encode_query,
+    AgentItem, AgentNow, AgentSettings, Allow, BoardLine, ChatItem, Doing, Item, LineEnd, LineKind, NoReply,
+    PermissionMode, Query, RoomChange, RoomDetail, RoomItem, RoomNow, RoomSave, ThreadItem, ThreadState, encode_query,
 };
 
 use rune::Key;
@@ -48,10 +48,7 @@ pub fn room(id: &str, agents: &[&str]) -> RoomItem {
         agents: agents.iter().map(|id| id.to_string()).collect(),
         lead: agents.first().map(|id| id.to_string()),
         updated: 1_800_000_000,
-        last: 0,
-        rests: false,
-        threads: vec![],
-        broken: None,
+        ..RoomItem::default()
     }
 }
 
@@ -105,6 +102,7 @@ fn now(agents: Vec<AgentNow>) -> RoomNow {
         turns: 1,
         rests: false,
         agents,
+        silent: vec![],
     }
 }
 
@@ -447,6 +445,7 @@ fn a_room_that_is_saved_is_told_to_who_runs_it() {
         folder: FOLDER.into(),
         agents: vec!["ann".into()],
         lead: "ann".into(),
+        rules: Default::default(),
     };
     let action = || Action::SaveRoom {
         id: None,
@@ -1436,11 +1435,21 @@ fn a_room_that_is_made_opens_and_one_that_is_not_says_why() {
 // ---- the settings beside a room ----
 
 const SETTINGS: &str = "ตั้งค่าห้อง";
+/// Opens the same where the members are.
+const MEMBERS: &str = "เอเจนต์ในห้อง";
 
 impl Window {
     /// Whether the settings of the room are seen beside it.
     fn sees_settings(&self) -> bool {
         self.has("group", SETTINGS)
+    }
+
+    /// Scrolls to the end of them.
+    fn down_the_settings(&mut self) {
+        let (x, y) = self.rt.find("room-settings-body").unwrap();
+        self.rt.pointer_move(x, y);
+        self.rt.wheel(x, y, -2000.);
+        self.settle();
     }
 
     /// Those that are in the room, as the settings have them.
@@ -1467,12 +1476,14 @@ impl Window {
 
     /// `waja` has kept what it was told, and says so.
     fn keeps(&mut self, number: u64, save: &RoomSave) {
-        let item = RoomItem {
+        let before = self.rt.state.shell.room(ROOM).unwrap().item.clone();
+        let mut item = RoomItem {
             name: save.name.clone(),
             agents: save.agents.clone(),
             lead: Some(save.lead.clone()),
-            ..three()
+            ..before
         };
+        save.rules.clone().makes(&mut item.rules);
         self.answer(number, Ok(&told(&item, &[], false)));
         self.settle();
     }
@@ -1574,7 +1585,7 @@ fn a_ninth_member_cannot_be_added() {
 fn a_member_at_work_is_taken_out_after_a_question() {
     let mut w = seen(&three(), &[]);
     w.rooms(RoomNews::Now(vec![now(vec![works("ben")])]));
-    w.button(SETTINGS);
+    w.button(MEMBERS);
     w.did();
     w.button("นำ เบน ออกจากห้อง");
     assert!(w.saves().is_none());
@@ -1590,7 +1601,7 @@ fn a_member_at_work_is_taken_out_after_a_question() {
 #[test]
 fn two_quick_changes_are_both_kept() {
     let mut w = seen(&three(), &[]);
-    w.button(SETTINGS);
+    w.button(MEMBERS);
     w.did();
     w.button("ให้ เบน เป็นตัวหลัก");
     let (first, save) = w.saves().unwrap();
@@ -1651,6 +1662,190 @@ fn a_name_that_is_not_kept_stays_in_the_field_with_why() {
     assert_eq!(w.saves().unwrap().1.name, "ยอดขาย", "it can be tried again");
 }
 
+/// Changes nothing but this.
+fn only(save: &RoomSave, rules: RoomChange) {
+    let wanted = RoomSave {
+        name: "ห้อง r1".into(),
+        folder: FOLDER.into(),
+        agents: three().agents,
+        lead: "ann".into(),
+        rules,
+    };
+    assert_eq!(*save, wanted);
+}
+
+#[test]
+fn what_a_room_is_for_and_its_instructions_are_kept_when_the_keyboard_leaves() {
+    const TITLE: &str = "คำอธิบายห้อง";
+    const TOLD: &str = "คำสั่งของห้อง";
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.fills(TITLE, "ปิดยอดก่อนวันที่ห้า");
+    w.press("textbox", TOLD);
+    let (number, save) = w.saves().unwrap();
+    let title = Some("ปิดยอดก่อนวันที่ห้า".to_string());
+    only(
+        &save,
+        RoomChange {
+            title,
+            ..RoomChange::default()
+        },
+    );
+    w.keeps(number, &save);
+    // Enter begins a line there
+    w.types_anywhere("ตอบสั้น");
+    w.key(Key::Enter);
+    w.types_anywhere("เป็นภาษาไทย");
+    assert!(w.saves().is_none(), "not while it is typed");
+    w.press("textbox", "ข้อความถึงห้อง");
+    let (number, save) = w.saves().unwrap();
+    let instructions = Some("ตอบสั้น\nเป็นภาษาไทย".to_string());
+    only(
+        &save,
+        RoomChange {
+            instructions,
+            ..RoomChange::default()
+        },
+    );
+    w.keeps(number, &save);
+    // what is too long stays there and is not sent
+    w.fills(TOLD, &"ก".repeat(2731));
+    w.press("textbox", TITLE);
+    assert!(w.saves().is_none());
+    assert!(w.says_it("คำสั่งของห้องยาวเกิน 8 KB"), "{:?}", w.texts());
+    w.fills(TITLE, &"ก".repeat(81));
+    w.key(Key::Enter);
+    assert!(w.saves().is_none());
+    assert!(w.says_it("คำอธิบายยาวเกิน 80 ตัวอักษร"));
+    // closing the pane keeps what can be kept
+    w.fills(TITLE, "ปิดยอด");
+    w.button("ปิดแผง");
+    assert_eq!(w.saves().unwrap().1.rules.title.as_deref(), Some("ปิดยอด"));
+    assert!(w.rt.find("room-title").is_some(), "it stands in the head");
+}
+
+#[test]
+fn how_the_agents_work_together_is_chosen_and_kept_at_once() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.button("ไปต่อด้วยสิ่งที่มี · เมื่อเอเจนต์ไม่ตอบ");
+    w.press("menuitemradio", "รอฉัน");
+    let (number, save) = w.saves().unwrap();
+    let no_reply = Some(NoReply::Wait);
+    only(
+        &save,
+        RoomChange {
+            no_reply,
+            ..RoomChange::default()
+        },
+    );
+    // the next choice does not wait for the answer, and is not lost
+    w.button("4 (ค่าเริ่มต้น) · ทำพร้อมกัน");
+    w.press("menuitemradio", "2");
+    assert!(w.saves().is_none(), "one after the other");
+    assert!(w.has_button("2 · ทำพร้อมกัน"));
+    w.keeps(number, &save);
+    let (number, save) = w.saves().unwrap();
+    assert_eq!((save.rules.at_once, save.rules.no_reply), (Some(2), None));
+    w.keeps(number, &save);
+    w.button("12 (ค่าเริ่มต้น) · ส่งต่องานต่อคำขอ");
+    w.press("menuitemradio", "24");
+    let (number, save) = w.saves().unwrap();
+    assert_eq!(save.rules.handoffs, Some(24));
+    // one that is refused is as it was, with why
+    w.answer(number, Err("The disk is full"));
+    w.settle();
+    assert!(w.says_it("The disk is full"), "{:?}", w.texts());
+    assert!(w.has_button("12 (ค่าเริ่มต้น) · ส่งต่องานต่อคำขอ"));
+    assert!(w.has_button("รอฉัน · เมื่อเอเจนต์ไม่ตอบ"));
+}
+
+#[test]
+fn a_room_has_a_face_of_its_own_or_those_of_its_members() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    assert!(!w.has("radiogroup", "ตัวละคร"));
+    w.button("เปลี่ยนรูปของห้อง");
+    w.press("radio", "จิ้งจอก");
+    let (number, save) = w.saves().unwrap();
+    let look = save.rules.look.clone().unwrap().unwrap();
+    assert_eq!(look.face, "fox");
+    assert!(!look.color.is_empty(), "a colour comes with it");
+    w.keeps(number, &save);
+    w.press("radio", "ส้ม");
+    let (number, save) = w.saves().unwrap();
+    let look = save.rules.look.clone().unwrap().unwrap();
+    assert_eq!((look.face.as_str(), look.color.as_str()), ("fox", "orange"));
+    w.keeps(number, &save);
+    w.button("ใช้ใบหน้าของสมาชิก");
+    let (_, save) = w.saves().unwrap();
+    assert_eq!(save.rules.look, Some(None));
+}
+
+#[test]
+fn folders_are_added_and_taken_out_on_a_page_of_their_own() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.button(words::FOLDER);
+    assert!(!w.has("textbox", "ชื่อห้อง"));
+    for (chosen, kept) in [("/data/เป้า", true), ("/data/เป้า", false), (FOLDER, false)] {
+        w.button("เพิ่มโฟลเดอร์");
+        w.rt.resolve_file_dialog(Some(chosen.into())).unwrap();
+        w.settle();
+        let Some((number, save)) = w.saves() else {
+            assert!(!kept, "{chosen}");
+            assert!(w.says_it("โฟลเดอร์นี้อยู่ในห้องแล้ว"));
+            continue;
+        };
+        assert!(kept, "{chosen}");
+        assert_eq!(save.rules.folders, Some(vec![chosen.to_string()]));
+        w.keeps(number, &save);
+    }
+    w.button("นำโฟลเดอร์ เป้า ออก");
+    let (_, save) = w.saves().unwrap();
+    assert_eq!(save.rules.folders, Some(vec![]));
+    // Escape goes one page back, and then out
+    w.key(Key::Escape);
+    w.settle();
+    assert!(w.sees_settings() && w.has("textbox", "ชื่อห้อง"));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!w.sees_settings());
+}
+
+#[test]
+fn a_keeper_from_before_is_told_of_where_it_matters() {
+    let mut w = seen(&three(), &[]);
+    let says = "ตัวดูแลงานที่เปิดอยู่เป็นรุ่นเก่า ค่าเหล่านี้มีผลหลังเปิด Waja ใหม่";
+    w.button(SETTINGS);
+    assert!(!w.says_it(says));
+    w.rooms(RoomNews::In(RoomsIn::OldKeeper));
+    assert!(w.says_it(says), "{:?}", w.texts());
+}
+
+#[test]
+fn the_user_says_what_comes_of_an_agent_that_has_not_answered() {
+    let mut w = seen(&three(), &[]);
+    let waits = RoomNow {
+        silent: vec!["ben".into()],
+        ..now(vec![])
+    };
+    w.rooms(RoomNews::Now(vec![waits]));
+    w.ordered();
+    assert!(w.says_it("เบน ไม่ได้ตอบ"), "{:?}", w.texts());
+    assert!(!w.has_button("ทำต่อ") && !w.has_button("หยุดห้อง"));
+    w.button(words::AGAIN);
+    assert_eq!(w.ordered(), ["ask ben again in r1"]);
+    w.button("ไปต่อโดยไม่รอ");
+    assert_eq!(w.ordered(), ["go on without ben in r1"]);
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert!(!w.says_it("เบน ไม่ได้ตอบ"));
+}
+
 #[test]
 fn a_narrow_window_shows_the_settings_alone_with_a_way_back() {
     let mut w = seen_at((720., 780.), &three(), &[]);
@@ -1668,7 +1863,10 @@ fn the_settings_show_the_folder_and_can_delete_the_room() {
     let mut w = seen(&three(), &[]);
     w.button(SETTINGS);
     assert!(!w.has_button(words::CHOOSE_FOLDER));
+    w.button(words::FOLDER);
     assert!(w.says_it("เปลี่ยนโฟลเดอร์ของห้องที่สร้างแล้วไม่ได้"));
+    w.button("กลับไปที่ตั้งค่าห้อง");
+    w.down_the_settings();
     w.button("ลบห้อง");
     assert!(w.has("alertdialog", "ลบห้อง ห้อง r1?"));
 }
@@ -1676,7 +1874,7 @@ fn the_settings_show_the_folder_and_can_delete_the_room() {
 #[test]
 fn a_member_leads_to_its_page() {
     let mut w = seen(&three(), &[]);
-    w.button(SETTINGS);
+    w.button(MEMBERS);
     w.did();
     w.button("เบน");
     assert!(brief(&w.did()).contains(&"query agent ben".to_string()));

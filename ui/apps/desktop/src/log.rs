@@ -123,6 +123,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SayInRoom { .. } => "say in room",
         Action::StopRoom { .. } => "stop room",
         Action::GoOnRoom { .. } => "go on in room",
+        Action::AnswerRoom { .. } => "answer room",
         Action::BeginThread { .. } => "begin thread",
         Action::OpenThread { .. } => "open thread",
         Action::CloseThread => "close thread",

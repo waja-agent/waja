@@ -90,6 +90,8 @@ pub struct Tied {
 pub enum RoomsIn {
     /// The keeper: they go on when the app is gone.
     Keeper,
+    /// One of a Waja from before, which does not follow what is set for a room.
+    OldKeeper,
     /// A program of the app, with which they end.
     App,
     /// Nobody now, for this reason.
@@ -168,10 +170,6 @@ pub enum AgentOrder {
 
 /// A short command, a program of its own beside the open chats.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a whole agent is saved seldom, and only one at a time"
-)]
 pub enum Call {
     /// `waja query <what>`, such as `chats` or `chat <id>`.
     Query {

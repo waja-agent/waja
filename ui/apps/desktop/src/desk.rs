@@ -539,6 +539,7 @@ fn room_of(order: &ToKeeper) -> Option<String> {
     match order {
         ToKeeper::RoomSay { room, .. }
         | ToKeeper::RoomGoOn { room, .. }
+        | ToKeeper::RoomAnswer { room, .. }
         | ToKeeper::RoomStop { room }
         | ToKeeper::RoomClose { room } => Some(room.clone()),
         ToKeeper::RoomThread(thread) => thread.room.clone(),
