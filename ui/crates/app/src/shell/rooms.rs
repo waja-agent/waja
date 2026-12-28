@@ -35,6 +35,8 @@ struct Board {
     earlier: bool,
     /// Whether it was read since the last time that something may have been missed.
     read: bool,
+    /// Lines up to this one may be deleted since: they stay only when they are told again.
+    over: Option<u64>,
     draft: String,
     sent: Option<Sent>,
     note: Option<String>,
@@ -56,10 +58,15 @@ impl Board {
     }
 
     /// The last lines are told again. Of those before them only the ones stay that nothing is missing behind.
+    /// What is not told any more is deleted, except for a line that has come since `waja` looked.
     fn makes_room(&mut self, detail: &RoomDetail) {
-        let Some(first) = detail.lines.first().map(|line| line.seq) else {
+        let first = detail.lines.first().map(|line| line.seq);
+        let first = first.unwrap_or(detail.item.last + 1);
+        if !detail.earlier {
+            self.lines.retain(|line| line.seq >= first);
+            self.earlier = false;
             return;
-        };
+        }
         let from = self
             .lines
             .iter()
@@ -110,6 +117,9 @@ pub(super) struct Rooms {
     deleting: BTreeSet<String>,
     /// Those that are closed so that one of their agents can go.
     closing: BTreeSet<String>,
+    /// Those in which a new conversation is to begin, or a summary or nothing is to take the place of the old
+    /// one, until the answer to that is here.
+    turning: BTreeSet<String>,
 }
 
 impl Rooms {
@@ -130,6 +140,7 @@ impl Default for Rooms {
             unsaved: None,
             deleting: BTreeSet::new(),
             closing: BTreeSet::new(),
+            turning: BTreeSet::new(),
         }
     }
 }
@@ -148,6 +159,8 @@ pub struct RoomView<'a> {
     pub sends: bool,
     /// Whether the room is about to be deleted.
     pub goes: bool,
+    /// Whether what was said there is about to be over, shorter or deleted.
+    pub turns: bool,
     /// Whether it was not read yet, and whether it is being read.
     pub unread: bool,
     pub reads: bool,
@@ -164,6 +177,17 @@ impl RoomView<'_> {
     /// The agents that have not answered another one, which waits for the user to say what comes of it.
     pub fn silent(&self) -> &[String] {
         self.now.map_or(&[], |now| &now.silent)
+    }
+
+    /// How many of its agents keep a summary by now, and how many are to.
+    pub fn compacts(&self) -> Option<(u64, u64)> {
+        self.now.and_then(|now| now.compacts)
+    }
+
+    /// Whether nothing goes on there, in a thread too, and nothing waits for the user.
+    pub fn is_quiet(&self) -> bool {
+        let rests = |now: &RoomNow| now.agents.is_empty() && now.silent.is_empty() && now.compacts.is_none();
+        self.now.is_none_or(rests) && !self.sends && !self.goes && !self.turns
     }
 
     /// Whether there is nobody to write to.
@@ -235,6 +259,7 @@ impl Shell {
             to: self.answers(item, draft),
             sends: board.is_some_and(|board| board.sent.is_some()),
             goes: self.room_goes(id),
+            turns: self.rooms.turning.contains(id),
             unread: board.is_none_or(|board| !board.read),
             reads: self.calls.reads_room(id),
             note: board.and_then(|board| board.note.as_deref()),
@@ -462,6 +487,35 @@ impl Shell {
         self.order_room(&id, order, way);
     }
 
+    pub(super) fn renew_room(&mut self, id: String, way: &mut Way) {
+        self.turn_room(&id.clone(), ToKeeper::RoomNewTalk { room: id }, way);
+    }
+
+    pub(super) fn compact_room(&mut self, id: String, way: &mut Way) {
+        if self.missing().is_some() || self.is_unsure() {
+            self.open_setup(way);
+            return;
+        }
+        let rights = self.settings.rights();
+        self.turn_room(&id.clone(), ToKeeper::RoomCompact { room: id, rights }, way);
+    }
+
+    pub(super) fn clear_room(&mut self, id: String, way: &mut Way) {
+        self.turn_room(&id.clone(), ToKeeper::RoomClear { room: id }, way);
+    }
+
+    /// Something else is to take the place of what was said. One that runs the rooms from before would not
+    /// answer.
+    fn turn_room(&mut self, id: &str, order: ToKeeper, way: &mut Way) {
+        if !self.rooms_follow() || !self.room(id).is_some_and(|room| room.is_quiet()) {
+            return;
+        }
+        self.order_room(id, order, way);
+        if !matches!(self.rooms.place, RoomsIn::Nowhere(_)) {
+            self.rooms.turning.insert(id.into());
+        }
+    }
+
     fn order_room(&mut self, id: &str, order: ToKeeper, way: &mut Way) {
         if self.room_item(id).is_none() || self.room_goes(id) {
             return;
@@ -487,9 +541,21 @@ impl Shell {
                 self.rooms.closing.remove(&room);
                 self.delete_room_now(room, way);
             }
+            RoomNews::Changed { room } => self.room_turned(room, way),
             RoomNews::Refused { room, text } => self.room_refused(room, text, way),
             RoomNews::ThreadBegan { room, chat, thread } => self.thread_began(room, chat, thread, way),
         }
+    }
+
+    fn room_turned(&mut self, id: String, way: &mut Way) {
+        self.rooms.turning.remove(&id);
+        let last = self.room_item(&id).map_or(0, |item| item.last);
+        let board = self.board(&id);
+        (board.read, board.over) = (false, Some(last.max(board.last())));
+        if self.calls.asks(Question::Rooms) {
+            self.ask(Question::Rooms, way); // the answer to come may be from before that
+        }
+        self.read_room(id, None, way);
     }
 
     fn room_refused(&mut self, room: Option<String>, text: String, way: &mut Way) {
@@ -500,6 +566,7 @@ impl Shell {
             }
             return;
         };
+        self.rooms.turning.remove(&room);
         if !thread && self.rooms.closing.remove(&room) {
             self.rooms.closing.clear();
             self.keeps_agent(text);
@@ -517,6 +584,7 @@ impl Shell {
     /// Whoever ran them before may have written what nobody told the app.
     fn rooms_are_in(&mut self, place: RoomsIn, way: &mut Way) {
         self.rooms.place = place;
+        self.rooms.turning.clear();
         self.threads_change_hands();
         self.ask(Question::Rooms, way);
         let open = self.open_room().map(str::to_string);
@@ -547,6 +615,10 @@ impl Shell {
 
     fn rooms_do(&mut self, now: Vec<RoomNow>, way: &mut Way) {
         let before = std::mem::replace(&mut self.rooms.now, now);
+        let begun = self.rooms.now.iter().filter(|now| now.compacts.is_some());
+        for now in begun {
+            self.rooms.turning.remove(&now.room);
+        }
         self.settle_rests(&before);
         self.threads_do();
         let unknown = |now: &RoomNow| self.room_item(&now.room).is_none();
@@ -590,9 +662,8 @@ impl Shell {
     pub(super) fn learn_rooms(&mut self, mut list: Vec<RoomItem>) {
         for item in &mut list {
             // a line may have come since `waja` looked
-            if let Some(old) = self.room_item(&item.id).filter(|old| old.last > item.last) {
-                (item.last, item.updated) = (old.last, old.updated);
-                item.threads.clone_from(&old.threads);
+            if let Some(old) = self.room_item(&item.id) {
+                knows_more(old, item);
             }
         }
         self.rooms.list = Some(list);
@@ -607,12 +678,16 @@ impl Shell {
             Ok(_) => Err(words::WAJA_NOT_UNDERSTOOD.into()),
             Err(why) => Err(why),
         };
-        let board = self.rooms.boards.entry(id).or_default();
+        let board = self.rooms.boards.entry(id.clone()).or_default();
         let detail = match told {
             Ok(detail) => detail,
             Err(why) => {
                 board.note = Some(why);
                 board.sent.take_if(|sent| sent.lost);
+                if let Some(over) = board.over {
+                    board.lines.retain(|line| line.seq > over);
+                    board.earlier = false;
+                }
                 return;
             }
         };
@@ -620,13 +695,28 @@ impl Shell {
             board.earlier = detail.earlier;
         } else {
             board.makes_room(&detail);
-            board.read = true;
+            (board.read, board.over) = (true, None);
         }
         detail.lines.into_iter().for_each(|line| board.add(line));
         if before.is_none() {
             board.sent.take_if(|sent| sent.lost); // it would stand there
             self.know_room(detail.item);
+            self.lets_threads_go(&id);
         }
+    }
+
+    /// The app has no chat of a thread any more that was deleted, also of the one that is open. Whoever deleted it
+    /// may be gone before the app heard of that. A new one is on the board before it has a chat.
+    fn lets_threads_go(&mut self, room: &str) {
+        let Some(item) = self.rooms().iter().find(|item| item.id == room) else {
+            return;
+        };
+        let there: Vec<String> = item.threads.iter().map(|thread| thread.chat.clone()).collect();
+        let is_gone = |chat: &Chat| {
+            let own = chat.thread && chat.room.as_deref() == Some(room);
+            own && !chat.id.as_ref().is_some_and(|id| there.contains(id))
+        };
+        self.chats.retain(|chat| !is_gone(chat));
     }
 
     /// Keeps what was told of one room, which is at least as new as what the list has of it.
@@ -634,10 +724,7 @@ impl Shell {
         let Some(list) = &mut self.rooms.list else { return };
         match list.iter_mut().find(|item| item.id == new.id) {
             Some(item) => {
-                if item.last > new.last {
-                    (new.last, new.updated) = (item.last, new.updated.max(item.updated));
-                    new.threads = std::mem::take(&mut item.threads);
-                }
+                knows_more(item, &mut new);
                 *item = new;
             }
             None => list.insert(0, new),
@@ -709,6 +796,25 @@ impl Shell {
             }
         }
     }
+}
+
+/// Keeps what was told of a room by whoever runs it, when it is newer than what was read.
+fn knows_more(told: &RoomItem, read: &mut RoomItem) {
+    if told.since > read.since {
+        (read.since, read.rests) = (told.since, told.rests);
+        read.threads.clone_from(&told.threads); // some may be deleted
+    }
+    if told.last <= read.last {
+        return;
+    }
+    for thread in &mut read.threads {
+        if let Some(newer) = told.threads.iter().find(|one| one.chat == thread.chat) {
+            thread.clone_from(newer);
+        }
+    }
+    let begun = told.threads.iter().filter(|thread| thread.seq > read.last);
+    read.threads.extend(begun.cloned());
+    (read.last, read.updated) = (told.last, read.updated.max(told.updated));
 }
 
 /// Whether the list of chats does not have it, because it belongs to a room or to another chat.

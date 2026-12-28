@@ -208,12 +208,16 @@ impl Shared {
                     })
                 }
                 FromKeeper::Rooms(rooms) => {
-                    let goes_on = |room: &RoomNow| !room.agents.is_empty() || !room.silent.is_empty();
+                    let goes_on =
+                        |room: &RoomNow| !room.agents.is_empty() || !room.silent.is_empty() || room.compacts.is_some();
                     inside.works = rooms.iter().any(goes_on);
                     inside.asked = false;
                     None
                 }
-                FromKeeper::RoomRefused { .. } | FromKeeper::RoomClosed { .. } | FromKeeper::ThreadBegan { .. } => {
+                FromKeeper::RoomRefused { .. }
+                | FromKeeper::RoomClosed { .. }
+                | FromKeeper::RoomChanged { .. }
+                | FromKeeper::ThreadBegan { .. } => {
                     inside.asked = false;
                     None
                 }
@@ -252,6 +256,7 @@ impl Shared {
             FromKeeper::Rooms(rooms) => RoomNews::Now(rooms),
             FromKeeper::RoomLine { room, line } => RoomNews::Line { room, line },
             FromKeeper::RoomClosed { room } => RoomNews::Closed { room },
+            FromKeeper::RoomChanged { room } => RoomNews::Changed { room },
             FromKeeper::RoomRefused { room, text } => RoomNews::Refused { room, text },
             FromKeeper::ThreadBegan { room, chat, thread } => RoomNews::ThreadBegan { room, chat, thread },
             _ => return,

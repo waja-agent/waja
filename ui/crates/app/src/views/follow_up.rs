@@ -85,8 +85,9 @@ impl Screen {
             return None;
         }
         let last = room.lines.last()?;
+        let is_over = last.seq <= room.item.since || room.turns || room.compacts().is_some();
         let answers = last.from.is_some() && last.kind == LineKind::Reply && last.to.is_empty() && last.end.is_none();
-        answers.then(|| (Talk::Room(room.item.id.clone()), last.seq))
+        (answers && !is_over).then(|| (Talk::Room(room.item.id.clone()), last.seq))
     }
 
     /// What was said last there by both.

@@ -920,6 +920,9 @@ impl Shell {
             Action::StopRoom { room } => self.stop_room(room, way),
             Action::GoOnRoom { room } => self.go_on_in_room(room, way),
             Action::AnswerRoom { room, agent, again } => self.answer_room(room, agent, again, way),
+            Action::RenewRoom { room } => self.renew_room(room, way),
+            Action::CompactRoom { room } => self.compact_room(room, way),
+            Action::ClearRoom { room } => self.clear_room(room, way),
             Action::BeginThread {
                 from,
                 agent,

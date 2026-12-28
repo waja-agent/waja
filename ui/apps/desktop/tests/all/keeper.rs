@@ -796,6 +796,7 @@ fn a_keeper_that_runs_rooms_gets_what_is_said_there() {
         rests: true,
         agents: vec![],
         silent: vec![],
+        compacts: None,
     };
     let (room, text) = (Some("r1".to_string()), "no".to_string());
     let says = echo(&[
@@ -809,12 +810,13 @@ fn a_keeper_that_runs_rooms_gets_what_is_said_there() {
             text: text.clone(),
         },
         FromKeeper::RoomClosed { room: "r1".into() },
+        FromKeeper::RoomChanged { room: "r1".into() },
     ]);
     let link = format!("echo '{WITH_ROOMS}'; {says}{LISTENS}");
     let stage = Stage::new(&System::with_key(KEY), &link, NONE);
     assert_eq!(stage.tie(), Tie::Kept);
     stage.hears(&RoomNews::In(RoomsIn::Keeper));
-    let all: Vec<RoomNews> = (0..4).map(|_| stage.news()).collect();
+    let all: Vec<RoomNews> = (0..5).map(|_| stage.news()).collect();
     let wanted = [
         RoomNews::Line {
             room: "r1".into(),
@@ -823,6 +825,7 @@ fn a_keeper_that_runs_rooms_gets_what_is_said_there() {
         RoomNews::Now(vec![now]),
         RoomNews::Refused { room, text },
         RoomNews::Closed { room: "r1".into() },
+        RoomNews::Changed { room: "r1".into() },
     ];
     assert_eq!(all, wanted);
     assert_eq!(stage.keeper().room(&in_room("hello")), Ok(()));

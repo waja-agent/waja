@@ -12,6 +12,7 @@ use super::{
 };
 use crate::port::{RoomNews, RoomsIn};
 use crate::views::room;
+use crate::views::room::settings::Shows;
 
 const SALES: &str = "/Users/me/Waja/ยอดขาย-2569";
 
@@ -122,6 +123,7 @@ impl Play<'_> {
             rests: false,
             agents,
             silent: vec![],
+            compacts: None,
         }]));
     }
 
@@ -292,8 +294,39 @@ pub fn settings(s: &mut Screen) {
 }
 
 /// The same with the faces and colours that the room can have, or with its folders.
-pub fn settings_at(s: &mut Screen, folders: bool) {
-    room::settings::opened_at(with_rules(s), folders);
+pub fn settings_at(s: &mut Screen, shows: Shows) {
+    room::settings::opened_at(with_rules(s), shows);
+}
+
+/// A new conversation has begun in the room, and what can be done with all that was said is beside it.
+pub fn anew(s: &mut Screen) {
+    let (mut p, sales) = with_rooms(s);
+    let lines = talk();
+    let since = lines.len() as u64;
+    let last = since;
+    p.opens(&RoomItem { since, last, ..sales }, lines);
+    room::settings::opened_at(p.s, Shows::History);
+}
+
+/// Each agent of the room keeps a summary now.
+pub fn compacts(s: &mut Screen) {
+    let (mut p, sales) = with_rooms(s);
+    let lines = talk();
+    let last = lines.len() as u64;
+    p.opens(&RoomItem { last, ..sales }, lines);
+    p.rooms(RoomNews::Now(vec![RoomNow {
+        room: "r1".into(),
+        compacts: Some((1, 3)),
+        ..RoomNow::default()
+    }]));
+    room::settings::opened_at(p.s, Shows::History);
+}
+
+/// What was said in the room is about to be deleted.
+pub fn clears(s: &mut Screen) {
+    let (mut p, sales) = with_rooms(s);
+    p.opens(&sales, talk());
+    p.s.sure = Some(Sure::ClearRoom { id: "r1".into() });
 }
 
 /// The room, for which the user has set something.

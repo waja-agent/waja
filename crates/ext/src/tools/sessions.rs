@@ -37,6 +37,14 @@ fn log(app: &App, root: &Path, id: &str) -> Option<(SystemTime, PathBuf, u64)> {
     Some((stat.modified().ok()?, path, stat.len()))
 }
 
+/// The same for a model that asks for it. What was said in a room is told by the room alone, and only as far as
+/// its agents may know it.
+fn told(app: &App, root: &Path, id: &str) -> Option<(SystemTime, PathBuf, u64)> {
+    let found = log(app, root, id)?;
+    let meta = chat::stored(app, id).ok()?;
+    chat::in_room(&meta).is_none().then_some(found)
+}
+
 fn history(path: &Path, bytes: u64) -> Option<String> {
     regular(path, bytes)?;
     let mut body = String::new();
@@ -105,7 +113,7 @@ pub(super) async fn search(app: &App, args: Settings) -> Result<ToolResult> {
         if cancel.is_cancelled() {
             return Err(Error::Interrupted { partial: None });
         }
-        if let Some((time, path, size)) = log(app, &root, &id) {
+        if let Some((time, path, size)) = told(app, &root, &id) {
             files.push((time, id, path, size));
         }
     }
@@ -149,7 +157,7 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
     let number = args.get("message").and_then(Value::as_u64).unwrap_or(0) as usize;
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let missing = || Error::Lookup("No readable message in this project".into());
-    let (_, path, bytes) = log(app, &app.cwd().canonicalize()?, id).ok_or_else(missing)?;
+    let (_, path, bytes) = told(app, &app.cwd().canonicalize()?, id).ok_or_else(missing)?;
     let body = history(&path, bytes).ok_or_else(missing)?;
     let (role, text) = body
         .lines()

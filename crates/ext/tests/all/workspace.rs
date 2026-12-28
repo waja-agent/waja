@@ -531,13 +531,19 @@ fn session_lookup_is_project_scoped_and_only_returns_visible_conversation() {
     let app = &t.app;
     let elsewhere = app.cwd().join("other");
     fs::create_dir(&elsewhere).unwrap();
-    for name in ["local", "elsewhere", "child", "mixed", "link"] {
+    for name in ["local", "elsewhere", "child", "mixed", "link", "room", "thread"] {
         let mut meta = chat::fresh(app, name);
         if name == "elsewhere" {
             meta.insert("cwd".into(), json!(elsewhere));
         }
         if name == "child" {
             meta.insert("parent_chat".into(), json!("local"));
+        }
+        // what was said in a room may be over or deleted by now
+        match name {
+            "room" => _ = meta.insert(chat::ROOM.into(), json!({"id": "r1", "read": 0})),
+            "thread" => _ = meta.insert(chat::THREAD.into(), json!({"room": "r1", "seq": 1})),
+            _ => {}
         }
         chat::write_meta(app, &meta).unwrap();
         let path = chat::folder(app, name).unwrap().join("messages.jsonl");
@@ -571,7 +577,7 @@ fn session_lookup_is_project_scoped_and_only_returns_visible_conversation() {
         for n in [1, 4, 5, 6] {
             assert!(read("local", n).await.starts_with("Error:"));
         }
-        for id in ["elsewhere", "link", "child", "mixed", "../local", ""] {
+        for id in ["elsewhere", "link", "child", "mixed", "room", "thread", "../local", ""] {
             assert!(read(id, 2).await.starts_with("Error:"), "{id}");
         }
     });

@@ -132,9 +132,11 @@ fn list(lines: &[Value]) -> String {
 }
 
 /// The lines from this one on, as many as fit, for whoever reads the board by itself. Without `from` they
-/// are the last ones.
+/// are the last ones. None is of a conversation that is over.
 pub(super) fn page(app: &App, room: &files::Room, from: Option<u64>) -> Result<String> {
-    let lines = files::lines(app, &room.id, from.unwrap_or(1), u64::MAX)?;
+    let first = room.since + 1;
+    let from = from.map(|from| from.max(first));
+    let lines = files::lines(app, room, from.unwrap_or(first), u64::MAX)?;
     let names = Names::with(app, room, &lines);
     let Some(from) = from else {
         let (shown, out) = fitting(&names, &lines, &[], PAGE);
@@ -187,12 +189,13 @@ pub fn told(app: &App, turn: &RoomTurn) -> Result<Told> {
     };
     let room = room.ok_or_else(|| Error::Runtime("This chat is in no room".into()))?;
     let own = meta.get(AGENT).and_then(Value::as_str);
-    let last = files::last(app, &room.id)?.map_or(0, |line| line.seq);
+    let last = files::end(app, &room)?;
     let upto = turn.upto.min(last);
     // a board that is shorter than that is another one
     let known = Some(read(&meta)).filter(|read| *read <= last).unwrap_or_default();
+    let known = known.max(room.since);
     let first = turn.about.iter().copied().min().unwrap_or(u64::MAX).min(known + 1);
-    let mut lines = files::lines(app, &room.id, first, upto)?;
+    let mut lines = files::lines(app, &room, first.max(room.since + 1), upto)?;
     if turn.cause == RoomCause::Question && !lines.iter().any(|line| turn.about.contains(&line.seq)) {
         return Err(Error::Runtime("The question is not on the board".into()));
     }

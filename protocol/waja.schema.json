@@ -179,7 +179,8 @@
         "agents": { "type": "array", "items": { "type": "string" } },
         "lead": { "type": "string", "description": "Who answers a message that calls nobody. Missing: there is no agent any more, and the room is only read." },
         "updated": { "type": "integer", "description": "Unix seconds of the last line." },
-        "last": { "type": "integer", "description": "The seq of the last line, 0 without one." },
+        "last": { "type": "integer", "description": "The seq of the last line, also of one that was deleted since. 0 when there was none." },
+        "since": { "type": "integer", "description": "The last line of the conversation before this one. The agents know nothing up to it, while the user still sees it. Missing: there was none." },
         "rests": { "type": "boolean", "description": "Whether the last message of the user has no answer yet. The keeper knows whether one is on its way." },
         "threads": { "type": "array", "items": { "$ref": "#/$defs/thread_item" } },
         "title": { "type": "string", "description": "What the room is for, in one line of at most 80 characters. Each of title to folders is missing when it is as it is by itself." },
@@ -201,6 +202,9 @@
         "turns": { "type": "integer", "description": "How many turns the last message of the user has had." },
         "rests": { "type": "boolean", "description": "Whether somebody still owes the user an answer and nobody works on it." },
         "silent": { "type": "array", "items": { "type": "string" }, "description": "The agents that have not answered another one, which waits until the user says what comes of it with room_answer. Missing: none." },
+        "compacts": { "description": "The chats of the room are being compacted, which room_compact began. Missing: they are not.",
+          "type": "object", "required": ["done", "all"],
+          "properties": { "done": { "type": "integer" }, "all": { "type": "integer" } } },
         "agents": { "type": "array", "description": "Those that have something to do.", "items": {
           "type": "object", "required": ["agent", "doing", "holds_up"],
           "properties": {
@@ -849,6 +853,7 @@
             "lead": { "type": "string" },
             "updated": { "type": "integer" },
             "last": { "type": "integer" },
+            "since": { "type": "integer" },
             "rests": { "type": "boolean" },
             "threads": { "type": "array", "items": { "$ref": "#/$defs/thread_item" } },
             "title": { "type": "string", "description": "What the room is for, in one line of at most 80 characters. Each of title to folders is missing when it is as it is by itself." },
@@ -965,6 +970,16 @@
           "description": "What comes of an agent that is in silent of room_now. again: it is asked once more. Else who has asked goes on without it.",
           "type": "object", "required": ["room", "agent", "again"],
           "properties": { "room": { "type": "string" }, "agent": { "type": "string" }, "again": { "type": "boolean" } } } } },
+        { "required": ["room_new_talk"], "properties": { "room_new_talk": {
+          "description": "Begin a new conversation: the agents get new chats and read nothing of what was said before. The board stays. Refused while something goes on in the room or in a thread of it, as are the next two. room_changed answers.",
+          "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
+        { "required": ["room_compact"], "properties": { "room_compact": {
+          "description": "Have each agent keep a summary in the place of its conversation. compacts of room_now tells how far it is, and room_refused of those that could not. room_stop ends it.",
+          "type": "object", "required": ["room", "every", "permissions"],
+          "properties": { "room": { "type": "string" }, "every": { "type": "boolean" }, "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
+        { "required": ["room_clear"], "properties": { "room_clear": {
+          "description": "Delete for good what was said, with the chats of the agents and the threads of the room. What is set for it and the files in its folders stay. room_changed answers, also when it could not be done, and then room_refused says why.",
+          "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
         { "required": ["room_stop"], "properties": { "room_stop": {
           "description": "Stop every turn of a room and of its threads, and forget who was to be next.",
           "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
@@ -995,7 +1010,7 @@
           "type": "object", "required": ["version", "chats"],
           "properties": { "version": { "type": "string" }, "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } },
             "rooms": { "type": "boolean", "description": "Whether it runs rooms. Missing: no, and what is said about rooms is lost." },
-            "room_settings": { "type": "boolean", "description": "Whether it follows the settings of a room and knows room_answer. Missing: no." } } } } },
+            "room_settings": { "type": "boolean", "description": "Whether it follows the settings of a room and knows room_answer, room_new_talk, room_compact and room_clear. Missing: no." } } } } },
         { "required": ["chats"], "properties": { "chats": {
           "description": "The answer to list. It also comes by itself when a chat that the app has not attached to has changed, as one that the keeper opened for a schedule. A chat whose round has not begun yet is not told: the app may open it.",
           "type": "object", "required": ["chats"],
@@ -1042,6 +1057,9 @@
           "properties": { "room": { "type": "string" }, "line": { "$ref": "#/$defs/board_line" } } } } },
         { "required": ["room_closed"], "properties": { "room_closed": {
           "description": "The answer to room_close: no chat of the room is open.",
+          "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
+        { "required": ["room_changed"], "properties": { "room_changed": {
+          "description": "What was said in a room is over or deleted, or could not be: read the room again. No line that was told before counts any more.",
           "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
         { "required": ["room_refused"], "properties": { "room_refused": {
           "description": "What was asked of a room is not done, or a room was stopped, and why.",

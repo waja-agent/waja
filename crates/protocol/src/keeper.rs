@@ -213,6 +213,20 @@ pub enum ToKeeper {
         /// Whether it is asked once more. Else who has asked goes on without it.
         again: bool,
     },
+    /// Begins a new conversation. The agents know nothing of what was said before, and the board stays. It is
+    /// refused while something goes on in the room or its threads, as are the next two.
+    RoomNewTalk {
+        room: String,
+    },
+    /// Has each agent keep a summary in the place of its conversation.
+    RoomCompact {
+        room: String,
+        rights: Rights,
+    },
+    /// Deletes for good what was said, with the chats of the agents and the threads.
+    RoomClear {
+        room: String,
+    },
     /// Stops every turn of a room and of its threads, and forgets who was to be next.
     RoomStop {
         room: String,
@@ -252,7 +266,8 @@ pub enum FromKeeper {
         chats: Vec<Held>,
         /// Whether it runs rooms.
         rooms: bool,
-        /// Whether it follows what is set for a room, and knows `room_answer`.
+        /// Whether it follows what is set for a room, and knows `room_answer` and the
+        /// orders behind it.
         room_settings: bool,
     },
     Chats(Vec<Held>),
@@ -301,6 +316,11 @@ pub enum FromKeeper {
     RoomClosed {
         room: String,
     },
+    /// What was said in a room is over or deleted, or could not be. The room has to be read again: no line
+    /// that was told before counts any more.
+    RoomChanged {
+        room: String,
+    },
     /// What was asked of a room is not done, or a room was stopped, and why.
     RoomRefused {
         room: Option<String>,
@@ -335,6 +355,9 @@ const TO_KINDS: &[&str] = &[
     "room_thread",
     "room_go_on",
     "room_answer",
+    "room_new_talk",
+    "room_compact",
+    "room_clear",
     "room_stop",
     "room_close",
     "rooms_changed",
@@ -358,6 +381,7 @@ const FROM_KINDS: &[&str] = &[
     "rooms",
     "room_line",
     "room_closed",
+    "room_changed",
     "room_refused",
     "thread_began",
 ];
@@ -535,6 +559,16 @@ pub fn decode_to_keeper(line: &str) -> Result<ToKeeper, String> {
             agent: text(kind, o, "agent")?,
             again: flag(kind, o, "again")?,
         },
+        "room_new_talk" => ToKeeper::RoomNewTalk {
+            room: text(kind, o, "room")?,
+        },
+        "room_compact" => ToKeeper::RoomCompact {
+            room: text(kind, o, "room")?,
+            rights: rights(kind, o)?,
+        },
+        "room_clear" => ToKeeper::RoomClear {
+            room: text(kind, o, "room")?,
+        },
         "room_stop" => ToKeeper::RoomStop {
             room: text(kind, o, "room")?,
         },
@@ -611,6 +645,9 @@ pub fn decode_from_keeper(line: &str) -> Result<FromKeeper, String> {
             line: BoardLine::of(kind, inside(kind, o)?)?,
         },
         "room_closed" => FromKeeper::RoomClosed {
+            room: text(kind, o, "room")?,
+        },
+        "room_changed" => FromKeeper::RoomChanged {
             room: text(kind, o, "room")?,
         },
         "room_refused" => FromKeeper::RoomRefused {
@@ -742,6 +779,19 @@ pub fn encode_to_keeper(message: &ToKeeper) -> String {
             put(&mut o, "again", *again);
             "room_answer"
         }
+        ToKeeper::RoomNewTalk { room } => {
+            put(&mut o, "room", room.as_str());
+            "room_new_talk"
+        }
+        ToKeeper::RoomCompact { room, rights } => {
+            put(&mut o, "room", room.as_str());
+            put_rights(&mut o, rights);
+            "room_compact"
+        }
+        ToKeeper::RoomClear { room } => {
+            put(&mut o, "room", room.as_str());
+            "room_clear"
+        }
         ToKeeper::RoomStop { room } => {
             put(&mut o, "room", room.as_str());
             "room_stop"
@@ -847,6 +897,10 @@ pub fn encode_from_keeper(message: &FromKeeper) -> String {
         FromKeeper::RoomClosed { room } => {
             put(&mut o, "room", room.as_str());
             "room_closed"
+        }
+        FromKeeper::RoomChanged { room } => {
+            put(&mut o, "room", room.as_str());
+            "room_changed"
         }
         FromKeeper::RoomRefused { room, text } => {
             put_some(&mut o, "room", room);

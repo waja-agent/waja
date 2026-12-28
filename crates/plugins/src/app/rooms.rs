@@ -3,7 +3,7 @@
 
 use futures_util::future::LocalBoxFuture;
 use waja_core::{App, ui};
-use waja_ext::{chat, schedule, session};
+use waja_ext::schedule;
 use waja_protocol::{Query, RoomDetail, RoomItem, RoomSave, encode_query};
 use waja_util::{Error, Result};
 
@@ -15,7 +15,7 @@ const USAGE: &str = "It is room save [<id>], which reads {\"name\":…,\"folder\
 const PAGE: usize = 200;
 
 fn item(app: &App, id: &str, room: Result<Room>) -> RoomItem {
-    let sum = room.and_then(|room| Ok((files::sum(app, id)?, room)));
+    let sum = room.and_then(|room| Ok((files::sum(app, &room)?, room)));
     let (sum, room) = match sum {
         Ok(both) => both,
         Err(why) => {
@@ -39,6 +39,7 @@ fn item(app: &App, id: &str, room: Result<Room>) -> RoomItem {
         lead: room.lead,
         threads: sum.threads,
         rules: room.rules,
+        since: room.since,
         broken: None,
     }
 }
@@ -54,7 +55,7 @@ pub(super) fn all(app: &App) -> Vec<RoomItem> {
 /// A room with the lines before the one with this number.
 pub(super) fn detail(app: &App, id: &str, before: u64) -> Result<Query> {
     let room = files::load(app, id)?;
-    let (mut lines, earlier) = files::page(app, id, before, PAGE)?;
+    let (mut lines, earlier) = files::page(app, &room, before, PAGE)?;
     for line in &mut lines {
         line.on = Some(schedule::clock(line.at));
     }
@@ -89,25 +90,9 @@ fn delete(app: &App, id: &str) -> Result<()> {
     if let Err(error @ Error::Lookup(_)) = files::load(app, id) {
         return Err(error);
     }
-    let chats = files::chats(app, id);
-    for (chat, _) in &chats {
-        if session::held(app, chat)? {
-            return Err(Error::Runtime(format!(
-                "The chat {chat} of this room is open. Stop the room first"
-            )));
-        }
-    }
+    let chats = files::unused(app, id)?.into_iter().map(|(chat, _)| chat);
     files::remove(app, id)?;
-    let mut left = Vec::new();
-    for (chat, _) in chats {
-        // one that was opened since stays, and says so; the others go
-        let gone = session::lock(app, &chat).and_then(|_lock| chat::discard(app, &chat));
-        match gone {
-            Ok(None) => {}
-            Ok(Some(what)) => left.push(what),
-            Err(error) => left.push(format!("the chat {chat} stays: {error}")),
-        }
-    }
+    let left = files::discard(app, chats);
     match left.is_empty() {
         true => Ok(()),
         false => Err(Error::Runtime(format!("The room is deleted, but {}", left.join("; ")))),

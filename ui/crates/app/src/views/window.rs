@@ -16,6 +16,7 @@ pub use super::follow_up::Talk;
 use super::island::{IslandScreen, Shown};
 pub use super::panel::viewer::Unread;
 use super::parts;
+use super::room::settings::Shows;
 use super::setup::SetUp;
 pub use super::side::order::{ChatSort, SidebarOrder};
 use super::still::{self, Knows, Place, Still};
@@ -400,8 +401,15 @@ pub const SCENES: &[Scene] = &[
     ("window-room-settings", scenes::rooms::settings),
     ("window-room-settings-720", scenes::rooms::settings),
     ("window-room-settings-360", scenes::rooms::settings),
-    ("window-room-settings-look", |s| scenes::rooms::settings_at(s, false)),
-    ("window-room-settings-folders", |s| scenes::rooms::settings_at(s, true)),
+    ("window-room-settings-look", |s| {
+        scenes::rooms::settings_at(s, Shows::Looks)
+    }),
+    ("window-room-settings-folders", |s| {
+        scenes::rooms::settings_at(s, Shows::Folders)
+    }),
+    ("window-room-settings-history", scenes::rooms::anew),
+    ("window-room-compacts", scenes::rooms::compacts),
+    ("window-room-clear", scenes::rooms::clears),
     ("window-room-silent", scenes::rooms::silent),
     ("window-room-follow-up", scenes::rooms::follow_up),
     ("window-room-team", |s| scenes::rooms::team_there(s, TeamView::Office)),

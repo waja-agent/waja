@@ -387,6 +387,34 @@ impl Language {
             }
             "นำออก" => "Remove",
             "ลบห้อง" => "Delete room",
+            "เริ่มบทสนทนาใหม่" => "Start a new conversation",
+            "เอเจนต์ไม่รู้เรื่องที่คุยมาก่อนหน้า คุณยังเห็นข้อความเดิม คำสั่งที่ค้างในเทอร์มินัลของเอเจนต์หยุด" => {
+                "The agents know nothing of what was said before. You still see it. Commands that still run in their terminals stop"
+            }
+            "คำสั่งที่ค้างในเทอร์มินัลของห้องนี้จะหยุด" => {
+                "Commands that still run in the terminals of this room stop"
+            }
+            "แต่ละตัวเก็บสรุปสั้น ๆ แทนบทสนทนายาว ใช้โทเคนเพื่อสรุป" => {
+                "Each agent keeps a short summary in place of its long conversation. Writing it uses tokens"
+            }
+            "ย่อ" => "Compact",
+            "ลบประวัติ" => "Delete history",
+            "ลบข้อความ บทสนทนาของเอเจนต์ และเธรดของห้องนี้" => {
+                "Deletes the messages, the conversations of the agents and the threads of this room"
+            }
+            "ข้อความในห้องและบทสนทนาของเอเจนต์ถูกลบถาวร กู้คืนไม่ได้" => {
+                "The messages in the room and the conversations of its agents are deleted for good. This cannot be undone"
+            }
+            "ห้อง ค่าที่ตั้งไว้ สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่" => {
+                "The room, its settings, its members and the files in the working folder stay"
+            }
+            "ตัวดูแลงานที่เปิดอยู่เป็นรุ่นเก่า เปิด Waja ใหม่ก่อนจึงจะใช้ปุ่มเหล่านี้ได้" => {
+                "The keeper that runs is an older one. Open Waja again to use these buttons"
+            }
+            "ห้องกำลังทำงาน หยุดห้องก่อนจึงจะใช้ปุ่มเหล่านี้ได้" => {
+                "The room is at work. Stop it to use these buttons"
+            }
+            "บทสนทนาใหม่เริ่มตรงนี้" => "A new conversation begins here",
             "หยุดห้อง" => "Stop room",
             "กำลังลบห้อง" => "Deleting the room",
             "เมนูของห้อง" => "Room menu",
@@ -1579,6 +1607,32 @@ impl Language {
             format!("Delete the room {name}?")
         } else {
             format!("ลบห้อง {name}?")
+        }
+    }
+    /// The word on a button that deletes what stands beside it.
+    pub fn deletes(self) -> &'static str {
+        if self.english() { "Delete" } else { "ลบ" }
+    }
+    pub fn clears_room(self, name: &str) -> String {
+        if self.english() {
+            format!("Delete the history of {name}?")
+        } else {
+            format!("ลบประวัติของห้อง {name}?")
+        }
+    }
+    /// How many threads go with what was said in a room.
+    pub fn threads_of_room_go(self, many: usize) -> String {
+        match (self.english(), many) {
+            (true, 1) => "1 thread of the room is deleted too".into(),
+            (true, many) => format!("{many} threads of the room are deleted too"),
+            (false, many) => format!("เธรดของห้อง {many} เธรดถูกลบด้วย"),
+        }
+    }
+    /// How many agents of a room keep a summary by now.
+    pub fn compacted(self, done: u64, all: u64) -> String {
+        match self.english() {
+            true => format!("{done} of {all} done"),
+            false => format!("เสร็จ {done} จาก {all}"),
         }
     }
     /// Why the rooms are not in the list.

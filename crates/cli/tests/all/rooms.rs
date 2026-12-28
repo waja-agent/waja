@@ -20,6 +20,7 @@ use waja_util::FileLock;
 use crate::link::*;
 use crate::machine::{LIMIT, Machine, configure, kill, text};
 
+mod fresh;
 mod rules;
 mod threads;
 

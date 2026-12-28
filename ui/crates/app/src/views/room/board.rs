@@ -32,6 +32,8 @@ enum Row {
     /// Another day begins.
     Day(String),
     Line(usize, u64),
+    /// The agents know nothing of what stands above.
+    Anew,
     /// What an agent does.
     Now(String),
 }
@@ -42,6 +44,7 @@ impl Row {
             Row::Earlier => "earlier".into(),
             Row::Day(day) => format!("day-{day}"),
             Row::Line(_, seq) => format!("line-{seq}"),
+            Row::Anew => "anew".into(),
             Row::Now(agent) => format!("now-{agent}"),
         }
     }
@@ -77,11 +80,12 @@ pub(super) fn members_at_work<'a>(s: &'a Screen, room: &RoomView) -> impl Iterat
     all.filter_map(|agent| chat_of(s, &room.item.id, &agent))
 }
 
-/// The last words of an agent that has nothing to do now: its team stands below them.
+/// The last words of an agent that has nothing to do now: its team stands below them. Those of a conversation
+/// that is over were said in another chat.
 fn last_words<'a>(room: &'a RoomView, agent: &str) -> Option<&'a BoardLine> {
     let own = |line: &&BoardLine| {
         let ends = matches!(line.kind, LineKind::Reply | LineKind::Message);
-        ends && line.thread.is_none() && line.from.as_deref() == Some(agent)
+        ends && line.seq > room.item.since && line.thread.is_none() && line.from.as_deref() == Some(agent)
     };
     room.lines.iter().rev().find(own)
 }
@@ -116,6 +120,8 @@ fn rows(s: &Screen, room: &RoomView) -> Vec<Row> {
     if room.earlier {
         rows.push(Row::Earlier);
     }
+    let since = room.item.since;
+    let last_before = room.lines.iter().rposition(|line| line.seq <= since);
     let mut before = None;
     for (n, line) in room.lines.iter().enumerate() {
         let now = day(line);
@@ -126,6 +132,9 @@ fn rows(s: &Screen, room: &RoomView) -> Vec<Row> {
         }
         before = now.or(before);
         rows.push(Row::Line(n, line.seq));
+        if last_before == Some(n) {
+            rows.push(Row::Anew);
+        }
     }
     rows.extend(at_work(s, room).into_iter().map(Row::Now));
     rows
@@ -208,10 +217,12 @@ fn draw(s: &Screen, look: &Look, room: &RoomView, row: &Row, size: (f32, f32), t
             let day = text(day.trim().to_owned()).font(look::META).color(on.faint);
             Some(self::row().w_full().justify_center().child(day))
         }
+        Row::Anew => Some(anew(on)),
         Row::Line(n, _) => {
             let line = room.lines.get(*n)?;
-            // whoever reads a room only has nobody to give a task to
-            let begins = !room.is_only_read() && !room.goes && line.end.is_none() && !line.text.trim().is_empty();
+            // whoever reads a room only has nobody to give a task to, and what is over is no beginning
+            let may = !room.is_only_read() && !room.goes && line.seq > room.item.since;
+            let begins = may && line.end.is_none() && !line.text.trim().is_empty();
             let start = begins.then(|| {
                 let seq = line.seq;
                 thread::start(
@@ -254,6 +265,18 @@ pub(in crate::views) fn told(s: &Screen, on: &Ground, line: &BoardLine, wide: f3
         None => said(s, on, line, None),
         Some(from) => answered(s, on, line, from, None, wide),
     }
+}
+
+fn anew(on: &Ground) -> El {
+    let side = || el().grow(1.).w(0.).h(1.).fill(on.soft_border());
+    let says = text(on.lang.text("บทสนทนาใหม่เริ่มตรงนี้"));
+    row()
+        .w_full()
+        .gap(12.)
+        .items_center()
+        .child(side())
+        .child(says.font(look::META).color(on.mute))
+        .child(side())
 }
 
 fn earlier(on: &Ground, room: &RoomView) -> El {

@@ -112,6 +112,10 @@ pub enum RoomNews {
     Closed {
         room: String,
     },
+    /// Nothing that was told of what was said there counts any more: it is to be read again.
+    Changed {
+        room: String,
+    },
     /// An order was not carried out.
     Refused {
         room: Option<String>,

@@ -52,13 +52,16 @@ impl Machine {
     }
 
     fn texts(&self) -> Vec<String> {
-        let lines = files::lines(&self.app, &self.room, 1, u64::MAX).unwrap();
+        let lines = files::lines(&self.app, &self.kept_room(), 1, u64::MAX).unwrap();
         lines.into_iter().map(|line| line.text).collect()
     }
 
+    fn kept_room(&self) -> files::Room {
+        files::load(&self.app, &self.room).unwrap()
+    }
+
     fn member(&self, agent: &str) -> String {
-        let room = files::load(&self.app, &self.room).unwrap();
-        files::chat_of(&self.app, &room, agent).unwrap()
+        files::chat_of(&self.app, &self.kept_room(), agent).unwrap()
     }
 
     /// `waja <argv>` in this home, with this on its input: its exit code, and what it said.
@@ -356,7 +359,7 @@ fn lines_are_read_by_their_numbers() {
     for n in 1..=450 {
         board.write(says(&n.to_string())).unwrap();
     }
-    let read = files::lines(&m.app, &m.room, 3, 5).unwrap();
+    let read = files::lines(&m.app, &m.kept_room(), 3, 5).unwrap();
     assert_eq!(read.iter().map(|line| line.seq).collect::<Vec<_>>(), [3, 4, 5]);
     let last = m.detail(&[]);
     assert_eq!(
@@ -593,7 +596,7 @@ fn who_has_no_answer_yet_is_known_from_the_board() {
     let mut board = Board::open(&m.app, &m.room).unwrap();
     let mut owed = |line: BoardLine| {
         board.write(line).unwrap();
-        files::unanswered(&files::lines(&m.app, &m.room, 1, u64::MAX).unwrap())
+        files::unanswered(&files::lines(&m.app, &m.kept_room(), 1, u64::MAX).unwrap())
     };
     let both = |seq: u64| Some((seq, vec!["researcher".to_string(), "analyst".to_string()]));
     let one = |seq: u64, id: &str| Some((seq, vec![id.to_string()]));
@@ -853,4 +856,191 @@ fn a_rule_that_cannot_be_read_breaks_the_room_and_is_not_guessed() {
         let broken = m.rooms()[0].broken.clone().unwrap();
         assert!(broken.contains(rule), "{broken}");
     }
+}
+
+// ---- a new beginning ----
+
+impl Machine {
+    /// Two lines, a thread, and the chat of an agent in which something was said. Gives both chats.
+    fn talked_over(&self, agent: &str) -> (String, String) {
+        let room = self.kept_room();
+        let mut board = Board::open(&self.app, &self.room).unwrap();
+        board.write(to(says("หนึ่ง"), &[agent])).unwrap();
+        let thread = NewThread {
+            of: Of::Room(&room, board.last() + 1),
+            agent,
+            title: "ตรวจ",
+        };
+        let thread = files::new_thread(&self.app, &thread).unwrap();
+        let begins = BoardLine {
+            thread: Some(thread.clone()),
+            title: Some("ตรวจ".into()),
+            ..to(says("ตรวจทุกแถว"), &[agent])
+        };
+        board.write(begins).unwrap();
+        (self.member(agent), thread)
+    }
+
+    /// What `room.json` is once the user has deleted all up to this line, and nothing else is done yet.
+    fn says_cleared(&self, line: u64) {
+        let file = self.board().with_file_name("room.json");
+        let mut kept: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        (kept["cleared"], kept["since"]) = (line.into(), line.into());
+        fs::write(&file, kept.to_string()).unwrap();
+    }
+
+    fn has_chat(&self, id: &str) -> bool {
+        chat::stored(&self.app, id).is_ok()
+    }
+
+    /// A chat with these fields in its meta.
+    fn chat_with(&self, more: Value) -> String {
+        chat::make(&self.app, more.as_object().unwrap().clone()).unwrap()
+    }
+}
+
+#[test]
+fn a_new_conversation_leaves_the_board_and_gives_new_chats() {
+    let m = with_a_room(&["researcher"]);
+    let (old, thread) = m.talked_over("researcher");
+    assert!(m.detail(&[]).item.rests, "nobody has answered yet");
+    let room = files::renew(&m.app, &m.room).unwrap();
+    assert_eq!((room.since, room.cleared), (2, 0));
+    let RoomDetail { item, lines, .. } = m.detail(&[]);
+    assert_eq!((item.since, item.last, item.rests, lines.len()), (2, 2, false, 2));
+    assert_eq!(item.threads.len(), 1);
+    let new = m.member("researcher");
+    assert_ne!(new, old);
+    assert_eq!(m.member("researcher"), new, "one chat for a conversation");
+    assert!(m.has_chat(&old) && m.has_chat(&thread));
+    // it knows all of the board that it may not read
+    let meta = chat::stored(&m.app, &new).unwrap();
+    assert_eq!(meta["room"], json!({"id": m.room, "read": 2, "since": 2}));
+    // what the user sets later leaves it as it is, and nobody sets it from outside
+    let folder = m.app.cwd().display().to_string();
+    let mut form = form(&["researcher"], &folder).value();
+    form["since"] = 0.into();
+    m.answer(&["room", "save", &m.room], Some(form));
+    assert_eq!(m.kept_room().since, 2);
+    // a room that is deleted takes the chats of all its conversations
+    m.answer(&["room", "delete", &m.room], None);
+    assert!([old, new, thread].iter().all(|chat| !m.has_chat(chat)));
+}
+
+#[test]
+fn what_was_said_is_deleted_and_nothing_else() {
+    let m = with_a_room(&["researcher", "analyst"]);
+    let rules = json!({"title": "ปิดยอด", "instructions": "ตอบสั้น"});
+    let rules = set(&m, rules).unwrap();
+    let work = m.app.cwd().join("work.txt");
+    fs::write(&work, "งาน").unwrap();
+    let (member, thread) = m.talked_over("researcher");
+    let helper = m.chat_with(json!({"parent_chat": member}));
+    let helps_it = m.chat_with(json!({"parent_chat": helper}));
+    let other = files::save(&m.app, None, &form(&["researcher"], &m.app.cwd().display().to_string())).unwrap();
+    let elsewhere = files::chat_of(&m.app, &other, "researcher").unwrap();
+    let own = m.chat_with(json!({"title": "ของฉัน"}));
+    assert_eq!(files::clear(&m.app, &m.room).unwrap(), Vec::<String>::new());
+    let RoomDetail { item, lines, earlier } = m.detail(&[]);
+    assert!(lines.is_empty() && !earlier && item.threads.is_empty() && !item.rests);
+    assert_eq!((item.last, item.since, item.rules), (2, 2, rules));
+    assert_eq!(fs::read(m.board()).unwrap(), b"");
+    assert_eq!(m.board().metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    for gone in [&member, &thread, &helper, &helps_it] {
+        assert!(!m.has_chat(gone));
+    }
+    assert!(m.has_chat(&elsewhere) && m.has_chat(&own));
+    assert_eq!(fs::read_to_string(work).unwrap(), "งาน");
+    // the numbers go on, so that nobody takes a new line for one that they have read
+    let new = m.member("researcher");
+    let mut board = Board::open(&m.app, &m.room).unwrap();
+    assert_eq!(board.write(says("ใหม่")).unwrap().seq, 3);
+    assert_eq!(files::finish(&m.app, &m.kept_room()), Vec::<String>::new());
+    assert!(m.has_chat(&new));
+    assert_eq!(m.texts(), ["ใหม่"]);
+}
+
+#[test]
+fn a_delete_that_was_cut_off_shows_nothing_and_goes_on_later() {
+    // the computer went off behind each of the steps: the word in the file, the board, some of the chats
+    for steps in 0..3 {
+        let m = with_a_room(&["researcher"]);
+        let (member, thread) = m.talked_over("researcher");
+        let helper = m.chat_with(json!({"parent_chat": member}));
+        let helps_it = m.chat_with(json!({"parent_chat": helper}));
+        m.says_cleared(2);
+        if steps > 0 {
+            fs::write(m.board(), "").unwrap();
+        }
+        if steps > 1 {
+            chat::discard(&m.app, &thread).unwrap();
+            chat::discard(&m.app, &helps_it).unwrap();
+        }
+        let RoomDetail { item, lines, .. } = m.detail(&[]);
+        assert!(lines.is_empty() && item.threads.is_empty() && !item.rests, "{steps}");
+        assert_eq!(item.last, 2);
+        assert!(m.detail(&["before=2"]).lines.is_empty());
+        let mut board = Board::open(&m.app, &m.room).unwrap();
+        assert_eq!(board.write(says("ใหม่")).unwrap().seq, 3, "{steps}");
+        assert_eq!(files::finish(&m.app, &m.kept_room()), Vec::<String>::new());
+        let all = [&member, &thread, &helper, &helps_it];
+        assert!(all.iter().all(|chat| !m.has_chat(chat)), "{steps}");
+        assert!(!fs::read_to_string(m.board()).unwrap().contains("หนึ่ง"), "{steps}");
+        assert_eq!(m.texts(), ["ใหม่"]);
+    }
+}
+
+#[test]
+fn nothing_is_deleted_while_a_chat_of_the_room_is_open() {
+    let m = with_a_room(&["researcher"]);
+    let (member, thread) = m.talked_over("researcher");
+    let before = m.kept();
+    let lock = session::lock(&m.app, &thread).unwrap();
+    let why = files::clear(&m.app, &m.room).unwrap_err().to_string();
+    assert!(why.contains(&thread) && why.contains("Stop the room first"), "{why}");
+    drop(lock);
+    // nor one of a helper, which only its chat leads to
+    let helper = m.chat_with(json!({"parent_chat": member}));
+    let lock = session::lock(&m.app, &helper).unwrap();
+    assert!(files::clear(&m.app, &m.room).is_err());
+    assert_eq!(m.kept(), before);
+    assert!(m.has_chat(&member) && m.has_chat(&thread));
+    // one that is opened in the last moment keeps the chat that leads to it, so that both go the next time
+    let left = files::discard(&m.app, [member.clone()]);
+    assert!(left.len() == 1 && left[0].contains(&helper), "{left:?}");
+    assert!(m.has_chat(&member) && m.has_chat(&helper));
+    drop(lock);
+    assert_eq!(files::clear(&m.app, &m.room).unwrap(), Vec::<String>::new());
+    assert!(!m.has_chat(&member) && !m.has_chat(&helper));
+}
+
+/// The last lines were not on the disk yet when the computer went off, and what `room.json` says was.
+#[test]
+fn no_number_of_a_line_is_used_twice() {
+    let m = with_a_room(&["researcher"]);
+    m.talked_over("researcher");
+    files::renew(&m.app, &m.room).unwrap();
+    let text = fs::read_to_string(m.board()).unwrap();
+    let first = text.split_inclusive('\n').next().unwrap();
+    fs::write(m.board(), first).unwrap();
+    assert_eq!(m.detail(&[]).item.last, 2);
+    // its agent has a chat, and what it was called with is lost too
+    let member = m.member("researcher");
+    assert_eq!(files::clear(&m.app, &m.room).unwrap(), Vec::<String>::new());
+    assert!(!m.has_chat(&member));
+    let mut board = Board::open(&m.app, &m.room).unwrap();
+    assert_eq!(board.write(says("ใหม่")).unwrap().seq, 4);
+    assert_ne!(m.member("researcher"), member);
+}
+
+#[test]
+fn a_place_in_the_board_that_cannot_be_read_breaks_the_room() {
+    let m = with_a_room(&["researcher"]);
+    m.says_cleared(2);
+    let file = m.board().with_file_name("room.json");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"cleared\":2", "\"cleared\":\"2\"");
+    fs::write(&file, text).unwrap();
+    assert!(files::load(&m.app, &m.room).is_err());
 }

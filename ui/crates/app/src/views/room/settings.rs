@@ -18,6 +18,7 @@ use crate::views::window::Screen;
 
 mod fields;
 mod folders;
+mod history;
 mod members;
 
 pub(super) use fields::overlay;
@@ -40,6 +41,8 @@ pub(super) struct Settings {
     /// Whether those that can be added are seen, and the faces and colours of the room.
     adds: bool,
     looks: bool,
+    /// For a picture: begins at the end.
+    ends: bool,
     /// The list that is open.
     list: Option<List>,
     /// What the user has changed and is not on its way yet, with the room that it is about.
@@ -373,13 +376,25 @@ pub(in crate::views) fn opened(s: &mut Screen) {
     s.shows_room_panel();
 }
 
-/// For a picture: the same with the faces and colours, or with the folders.
-pub(in crate::views) fn opened_at(s: &mut Screen, folders: bool) {
+/// What a picture is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::views) enum Shows {
+    /// The faces and colours.
+    Looks,
+    Folders,
+    /// What can be done with all that was said.
+    History,
+}
+
+/// For a picture: they are open there.
+pub(in crate::views) fn opened_at(s: &mut Screen, shows: Shows) {
     opened(s);
-    s.room.settings.begins(false);
-    s.room.settings.looks = !folders;
-    if folders {
-        s.room.settings.page = Sub::Folders;
+    let settings = &mut s.room.settings;
+    settings.begins(false);
+    match shows {
+        Shows::Looks => settings.looks = true,
+        Shows::Folders => settings.page = Sub::Folders,
+        Shows::History => settings.ends = true,
     }
 }
 
@@ -404,7 +419,9 @@ pub(in crate::views) fn pane(s: &Screen, look: &Look, alone: bool, touch: bool) 
         .pt(20.)
         .pb(24.)
         .gap(24.)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec {
+            stick_bottom: settings.ends,
+        });
     let (title, body) = match settings.page {
         Sub::All => {
             let body = body
@@ -416,6 +433,8 @@ pub(in crate::views) fn pane(s: &Screen, look: &Look, alone: bool, touch: bool) 
                 .child(fields::rules(s, on, &will_be).child(folders::row(on, &will_be)))
                 .child(rule())
                 .child(members::members(s, on, &room, &will_be, touch))
+                .child(rule())
+                .child(history::history(s, on, &room))
                 .child(rule())
                 .child(goes(on, room.item).px(AROUND));
             ("ตั้งค่าห้อง", body)

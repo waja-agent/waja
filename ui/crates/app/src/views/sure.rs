@@ -75,6 +75,10 @@ pub enum Sure {
     DeleteRoom {
         id: String,
     },
+    /// That what was said in a room goes, and the chats of its agents, while the room stays.
+    ClearRoom {
+        id: String,
+    },
     /// That an agent leaves a room in which it has something to do.
     TakeOut {
         room: String,
@@ -114,6 +118,7 @@ impl Sure {
             Sure::ResetAgent { .. } => &["reset-agent"],
             Sure::DisconnectApp { .. } => &["disconnect-app"],
             Sure::DeleteRoom { .. } => &["delete-room"],
+            Sure::ClearRoom { .. } => &["clear-room"],
             Sure::TakeOut { .. } => &["take-out"],
             Sure::DeleteSkill { .. } => &["delete-skill"],
             Sure::Leave(_) => &["throw-away"],
@@ -129,7 +134,7 @@ impl Sure {
             Sure::Background(_) | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
             Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } => None,
             Sure::DisconnectApp { .. } | Sure::DeleteSkill { .. } => None,
-            Sure::DeleteRoom { .. } | Sure::TakeOut { .. } => None,
+            Sure::DeleteRoom { .. } | Sure::ClearRoom { .. } | Sure::TakeOut { .. } => None,
         }
     }
 }
@@ -166,6 +171,8 @@ impl Screen {
             Sure::DeleteAgent { id } | Sure::ResetAgent { id } => self.shell.agent(id).is_some(),
             Sure::DisconnectApp { id } => self.shell.app(id).is_some_and(|app| app.state != AppState::Off),
             Sure::DeleteRoom { id } => self.shell.room(id).is_some_and(|room| !room.goes),
+            // nobody is stopped for it: whoever began to work meanwhile goes on
+            Sure::ClearRoom { id } => self.shell.room(id).is_some_and(|room| room.is_quiet()),
             Sure::TakeOut { room, agent } => self
                 .shell
                 .room(room)
@@ -314,6 +321,7 @@ impl Screen {
             Some(Sure::ResetAgent { id }) => self.does_to_agent(id, AgentOrder::Reset, tx),
             Some(Sure::DisconnectApp { id }) => self.disconnects(id, tx),
             Some(Sure::DeleteRoom { id }) => self.act(Action::DeleteRoom { room: id }, tx),
+            Some(Sure::ClearRoom { id }) => self.act(Action::ClearRoom { room: id }, tx),
             Some(Sure::TakeOut { room, agent }) => self.takes_out_now(room, agent, tx),
             Some(Sure::DeleteSkill { name }) => self.deletes_skill(name, tx),
             Some(Sure::Leave(go)) => self.throw_away(go, tx),
@@ -543,6 +551,24 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 [Some(lang.text(says)), stops.then(|| lang.text("งานที่ทำอยู่ในห้องจะหยุด"))],
                 Kind::Danger,
                 lang.text("ลบห้อง"),
+            )
+        }
+        Sure::ClearRoom { id } => {
+            let room = s.shell.room(id);
+            let name = room.as_ref().map_or(id.as_str(), |room| &room.item.name);
+            let threads = room.as_ref().map_or(0, |room| room.item.threads.len());
+            goes = (threads > 0)
+                .then(|| lang.threads_of_room_go(threads))
+                .into_iter()
+                .collect();
+            goes.push(lang.text("คำสั่งที่ค้างในเทอร์มินัลของห้องนี้จะหยุด").into());
+            let says = "ข้อความในห้องและบทสนทนาของเอเจนต์ถูกลบถาวร กู้คืนไม่ได้";
+            let stays = "ห้อง ค่าที่ตั้งไว้ สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่";
+            (
+                lang.clears_room(&parts::honest(name)),
+                [Some(lang.text(says)), Some(lang.text(stays))],
+                Kind::Danger,
+                lang.text("ลบประวัติ"),
             )
         }
         Sure::TakeOut { agent, .. } => (

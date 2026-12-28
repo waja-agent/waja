@@ -17,6 +17,7 @@ use waja_protocol::{
 use waja_util::{Error, FileLock, Result};
 
 use super::super::clock::AT_ONCE;
+use super::fresh::Shortens;
 use super::threads::{Begin, New, Thread};
 use super::{Chat, Doing as At, Host, KILLS, STOPS};
 use crate::rooms::files::{self, Board, Room};
@@ -60,6 +61,8 @@ pub(super) struct Part {
     pub halts: bool,
     /// The commands of the app that go on there and may change files.
     commands: BTreeSet<u64>,
+    /// Whether it is being made shorter, which is no turn of the room.
+    pub shortens: bool,
 }
 
 #[derive(Default)]
@@ -94,17 +97,18 @@ impl Part {
             said: Vec::new(),
             halts: false,
             commands: BTreeSet::new(),
+            shortens: false,
         })
     }
 
     /// Whether a turn goes on that takes a place.
     pub fn works(&self) -> bool {
-        self.turn.is_some() && !self.by_user
+        self.turn.is_some() && !self.by_user || self.shortens
     }
 }
 
 impl Chat {
-    fn is_of(&self, room: &str) -> bool {
+    pub(super) fn is_of(&self, room: &str) -> bool {
         self.part
             .as_ref()
             .is_some_and(|part| part.room.as_deref() == Some(room))
@@ -120,7 +124,9 @@ impl Chat {
 pub(super) struct Live {
     pub room: Room,
     pub board: Board,
-    talk: Talk,
+    pub talk: Talk,
+    /// What is left to do of making the chats of its agents shorter.
+    pub shortens: Option<Shortens>,
     /// What came with each message of the user that something still comes of, by its line.
     rights: BTreeMap<u64, Rights>,
     /// The chats of its agents.
@@ -134,11 +140,13 @@ pub(super) struct Live {
 impl Live {
     fn open(app: &App, id: &str) -> Result<Live> {
         let room = files::load(app, id)?;
+        files::finish(app, &room); // of a delete that was cut off. What stays now goes the next time
         let mut talk = Talk::new(room.lead.clone());
         talk.rules(room.rules.handoffs as usize, room.rules.no_reply);
         Ok(Live {
             board: Board::open(app, id)?,
             talk,
+            shortens: None,
             room,
             rights: BTreeMap::new(),
             chats: BTreeMap::new(),
@@ -180,8 +188,16 @@ impl Live {
     }
 
     pub fn line(&self, app: &App, seq: u64) -> Result<BoardLine> {
-        let line = files::lines(app, &self.room.id, seq, seq)?.pop();
+        let line = files::lines(app, &self.room, seq, seq)?.pop();
         line.ok_or_else(|| wrong(format!("Line {seq} of the board is gone")))
+    }
+
+    /// The line that a thread is to be about.
+    pub fn begin_from(&self, app: &App, seq: u64) -> Result<BoardLine> {
+        if seq <= self.room.since {
+            return Err(wrong(format!("Line {seq} is of a conversation that is over")));
+        }
+        self.line(app, seq)
     }
 
     /// What the agent is told of why it has a turn.
@@ -216,7 +232,7 @@ impl Live {
     fn owes(&mut self, app: &App) -> bool {
         let room = &self.room;
         *self.owes.get_or_insert_with(|| {
-            let left = files::sum(app, &room.id).ok().and_then(|sum| sum.unanswered);
+            let left = files::sum(app, room).ok().and_then(|sum| sum.unanswered);
             left.is_some_and(|(_, left)| left.iter().any(|agent| room.agents.contains(agent)))
         })
     }
@@ -266,6 +282,8 @@ pub(super) struct Rooms {
     live: BTreeMap<String, Live>,
     /// Those that are told as closed once no chat of them is open.
     closes: BTreeSet<String>,
+    /// Those whose history is deleted once no chat of them is open.
+    pub clears: BTreeSet<String>,
     /// The first turns of the threads that have not begun.
     pub begins: Vec<Begin>,
     /// What waits for its begin, in the order in which it came.
@@ -279,7 +297,18 @@ pub(super) struct Rooms {
 
 impl Rooms {
     pub fn is_closing(&self, room: &str) -> bool {
-        self.closes.contains(room)
+        self.closes.contains(room) || self.clears.contains(room)
+    }
+
+    /// Those that this keeper runs, with their ids.
+    pub fn all(&mut self) -> impl Iterator<Item = (&String, &mut Live)> {
+        self.live.iter_mut()
+    }
+
+    /// The room is another one now. It is opened again with the next thing that is said there.
+    pub fn forget(&mut self, room: &str) {
+        self.live.remove(room);
+        self.look = true;
     }
 
     /// A room that this keeper runs.
@@ -305,6 +334,18 @@ impl Host {
                 let done = self.room_answer(&room, &agent, again);
                 (Some(room), done)
             }
+            ToKeeper::RoomNewTalk { room } => {
+                let done = self.room_begins_anew(&room);
+                (Some(room), done)
+            }
+            ToKeeper::RoomCompact { room, rights } => {
+                let done = self.room_shortens(&room, rights);
+                (Some(room), done)
+            }
+            ToKeeper::RoomClear { room } => {
+                let done = self.room_forgets(&room);
+                (Some(room), done)
+            }
             ToKeeper::RoomThread(thread) => return self.thread_order(thread),
             ToKeeper::RoomStop { room } => return self.stop_room(&room),
             ToKeeper::RoomClose { room } => return self.close_room(room),
@@ -327,6 +368,9 @@ impl Host {
         }
         if self.rooms.closes.contains(id) {
             return Err(wrong("The room is about to close"));
+        }
+        if self.rooms.clears.contains(id) {
+            return Err(wrong("What was said in the room is being deleted"));
         }
         if let Some(live) = self.rooms.live.get_mut(id) {
             live.broken = false; // what is lost of this order is news
@@ -381,7 +425,7 @@ impl Host {
         if live.talk.goes_on() {
             return Err(wrong("Somebody works in the room already"));
         }
-        let owes = files::sum(&app, room)?.unanswered;
+        let owes = files::sum(&app, &live.room)?.unanswered;
         let (seq, mut left) = owes.ok_or_else(|| wrong("Nobody in the room owes an answer"))?;
         left.retain(|agent| live.room.agents.contains(agent));
         if left.is_empty() {
@@ -413,6 +457,7 @@ impl Host {
     fn stop_room(&mut self, room: &str) {
         if let Some(live) = self.rooms.live.get_mut(room) {
             live.talk.stop();
+            live.shortens = None;
         }
         let last = &mut self.last_command;
         for chat in self.chats.values_mut().filter(|chat| chat.is_of(room)) {
@@ -428,17 +473,23 @@ impl Host {
     /// The same, and ends the programs of its chats with their terminals.
     fn close_room(&mut self, room: String) {
         self.stop_room(&room);
-        for chat in self.chats.values_mut().filter(|chat| chat.is_of(&room)) {
+        self.end_chats(&room);
+        self.rooms.closes.insert(room);
+    }
+
+    /// Ends the programs of all chats of a room, with their terminals.
+    pub(super) fn end_chats(&mut self, room: &str) {
+        for chat in self.chats.values_mut().filter(|chat| chat.is_of(room)) {
             if chat.there() {
                 chat.stops(Instant::now() + STOPS + KILLS);
             }
         }
-        self.rooms.closes.insert(room);
     }
 
     pub(super) fn stop_rooms(&mut self) {
         for live in self.rooms.live.values_mut() {
             live.talk.stop();
+            live.shortens = None;
         }
         let rooms: Vec<String> = self.rooms.live.keys().cloned().collect();
         for room in rooms {
@@ -554,6 +605,9 @@ impl Host {
         if ends {
             chat.look = Instant::now() + self.times.idle;
         }
+        if part.shortens {
+            return self.shortened(key, line);
+        }
         let begins = part.turn.as_ref().is_some_and(|turn| !turn.begun);
         if let FromWaja::Turn { why, .. } = line
             && part.thread.is_some()
@@ -627,6 +681,13 @@ impl Host {
     pub(super) fn room_ended(&mut self, chat: &mut Chat, said: Option<&str>) {
         self.rooms.look = true;
         let Some(part) = &mut chat.part else { return };
+        if std::mem::take(&mut part.shortens) {
+            let why = said.unwrap_or("Its program has ended").to_string();
+            if let (Some(room), Some(id)) = (part.room.clone(), &chat.open.chat) {
+                self.shorter(&room, id, Some(why));
+            }
+            return;
+        }
         let Some(turn) = part.turn.take() else { return };
         let said = said.filter(|said| !said.trim().is_empty());
         let (end, text) = match self.ends || turn.stopped {
@@ -756,7 +817,7 @@ impl Host {
                 }
                 let app = self.app.clone();
                 let rights = live.rights.get(&request).cloned();
-                let quote = about.map(|seq| live.line(&app, seq)).transpose()?;
+                let quote = about.map(|seq| live.begin_from(&app, seq)).transpose()?;
                 let new = New {
                     from: Some(agent),
                     agent: to,
@@ -779,19 +840,19 @@ impl Host {
     // ---- who comes next ----
 
     /// The turns that go on in the rooms.
-    fn seats(&self) -> Vec<Seat> {
+    pub(super) fn seats(&self) -> Vec<Seat> {
         let seat = |chat: &Chat| {
             let part = chat.part.as_ref()?;
             let changes = !part.commands.is_empty();
             // nobody knows what a turn does that did not come from here
-            let odd = part.thread.is_none() && part.turn.is_none();
+            let odd = part.thread.is_none() && part.turn.is_none() && !part.shortens;
             (chat.log.goes_on() || changes).then_some(Seat {
                 room: part.room.clone()?,
                 agent: part.agent.clone(),
                 chat: chat.open.chat.clone()?,
                 writes: part.writes || changes || odd,
                 waits: chat.log.waiting() > 0,
-                by_user: part.by_user || part.turn.is_none(),
+                by_user: part.by_user || part.turn.is_none() && !part.shortens,
             })
         };
         self.chats.values().filter_map(seat).collect()
@@ -808,10 +869,13 @@ impl Host {
         if !std::mem::take(&mut self.rooms.look) {
             return;
         }
+        self.clear_rooms(); // the user has said so, also when the keeper ends
         if !self.ends {
+            self.shorten_next();
             self.begin_turns();
             while std::mem::take(&mut self.rooms.look) {
-                self.begin_turns(); // one could not begin, which may have woken another one
+                self.shorten_next(); // one could not begin, which leaves its place to another one
+                self.begin_turns(); // or has woken one
             }
         }
         for room in std::mem::take(&mut self.rooms.closes) {
@@ -910,7 +974,8 @@ impl Host {
         for (wish, next) in own {
             self.begin_next(&wish, &next);
         }
-        let (free, blocked): (Vec<_>, Vec<_>) = found.into_iter().partition(|(wish, _)| self.is_free(&wish.chat));
+        let is_free = |wish: &Wish| self.is_free(&wish.chat) && !self.is_to_shorten(&wish.room, &wish.chat);
+        let (free, blocked): (Vec<_>, Vec<_>) = found.into_iter().partition(|(wish, _)| is_free(wish));
         // a thread of a chat waits for nobody: there the user sees to who changes what
         let (alone, free): (Vec<_>, Vec<_>) = free.into_iter().partition(|(wish, _)| wish.room.is_empty());
         for (wish, next) in alone {
@@ -980,32 +1045,11 @@ impl Host {
     /// Has a chat begin a turn, and opens it before that. `false` while a program with other rights has it.
     pub(super) fn send(&mut self, what: Send) -> Result<bool> {
         let id = self.last_command + 1;
-        let rights = self.kept.narrowed(&what.rights);
-        let own = |chat: &&mut Chat| chat.open.chat.as_ref() == Some(&what.chat);
-        match self.chats.values_mut().find(own) {
-            Some(chat) if chat.open.every != rights.every || chat.open.permissions != rights.permissions => {
-                chat.close();
-                return Ok(false);
-            }
-            Some(_) => {}
-            None => {
-                let open = OpenChat {
-                    number: 0, // no app has one for it
-                    chat: Some(what.chat.clone()),
-                    agent: None,
-                    cwd: what.cwd,
-                    every: rights.every,
-                    permissions: rights.permissions,
-                };
-                self.start(open, false)?;
-            }
-        }
-        let own = |chat: &&mut Chat| chat.open.chat.as_ref() == Some(&what.chat);
-        let chat = self.chats.values_mut().find(own).expect("it is open");
-        chat.awaits = false;
+        let Some(chat) = self.opened(&what.chat, what.cwd, &what.rights)? else {
+            return Ok(false);
+        };
         let part = chat.part.as_mut();
         let part = part.ok_or_else(|| wrong("The chat of the agent is in no room"))?;
-        self.last_command = id;
         part.turn = Some(Turn {
             task: what.task.map(|(task, _)| task),
             request: what.task.map_or(0, |(_, request)| request),
@@ -1016,7 +1060,38 @@ impl Host {
         let line = ToWaja::Room(RoomTurn { id, ..what.turn });
         chat.log.sent(&line);
         chat.program.send(encode_to(&line));
+        self.last_command = id;
         Ok(true)
+    }
+
+    /// A chat with these rights and no others, as far as the user still allows them. It is opened when it is
+    /// not there. A program of it with other rights is closed, and there is none until one that ends is gone.
+    pub(super) fn opened(&mut self, id: &str, cwd: String, rights: &Rights) -> Result<Option<&mut Chat>> {
+        let rights = self.kept.narrowed(rights);
+        let own = |chat: &&mut Chat| chat.open.chat.as_deref() == Some(id);
+        match self.chats.values_mut().find(own) {
+            Some(chat) if chat.open.every != rights.every || chat.open.permissions != rights.permissions => {
+                chat.close();
+                return Ok(None);
+            }
+            Some(chat) if !chat.there() => return Ok(None),
+            Some(_) => {}
+            None => {
+                let open = OpenChat {
+                    number: 0, // no app has one for it
+                    chat: Some(id.into()),
+                    agent: None,
+                    cwd,
+                    every: rights.every,
+                    permissions: rights.permissions,
+                };
+                self.start(open, false)?;
+            }
+        }
+        let own = |chat: &&mut Chat| chat.open.chat.as_deref() == Some(id);
+        let chat = self.chats.values_mut().find(own).expect("it is open");
+        chat.awaits = false;
+        Ok(Some(chat))
     }
 
     fn rooms_now(&mut self) -> Vec<RoomNow> {
@@ -1056,7 +1131,8 @@ impl Host {
                     holds_up: 0,
                 });
             }
-            let quiet = agents.is_empty() && !live.talk.goes_on();
+            let shortens = live.shortens.as_ref().map(Shortens::told);
+            let quiet = agents.is_empty() && !live.talk.goes_on() && shortens.is_none();
             let rests = quiet && live.owes(&app);
             if !quiet || rests {
                 let mut silent: Vec<String> = Vec::new();
@@ -1071,6 +1147,7 @@ impl Host {
                     rests,
                     agents,
                     silent,
+                    compacts: shortens,
                 });
             }
         }

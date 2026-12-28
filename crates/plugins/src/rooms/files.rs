@@ -2,7 +2,7 @@
 //! Only whoever runs the room writes the board, and only behind its end. The chats of the agents are among
 //! the others, with the room in their meta.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -42,6 +42,11 @@ pub struct Room {
     pub lead: Option<String>,
     /// What the user has set for it beside that.
     pub rules: RoomRules,
+    /// The last line of the conversation before this one. The agents read nothing up to it.
+    pub since: u64,
+    /// The last line that the user has deleted. Nobody reads one up to it, also when it still stands in the
+    /// file because the computer went off.
+    pub cleared: u64,
 }
 
 fn wrong(why: impl Into<String>) -> Error {
@@ -111,6 +116,10 @@ fn read(id: &str, value: &Value, rules: RoomRules) -> Option<Room> {
         Value::Null => None,
         lead => Some(lead.as_str()?.to_string()),
     };
+    let number = |name: &str| match &value[name] {
+        Value::Null => Some(0),
+        number => number.as_u64(),
+    };
     let whole = value["v"] == 1
         && agents.len() <= MOST
         && agents.iter().all(|id| agents::valid_id(id))
@@ -123,6 +132,8 @@ fn read(id: &str, value: &Value, rules: RoomRules) -> Option<Room> {
         agents,
         lead,
         rules,
+        since: number("since")?,
+        cleared: number("cleared")?,
     })
 }
 
@@ -152,6 +163,11 @@ fn write(app: &App, room: &Room) -> Result<()> {
     value.insert("agents".into(), room.agents.clone().into());
     value.insert("lead".into(), room.lead.clone().into());
     room.rules.write(&mut value);
+    for (name, line) in [("since", room.since), ("cleared", room.cleared)] {
+        if line > 0 {
+            value.insert(name.into(), line.into());
+        }
+    }
     let file = folder(app, &room.id)?.join("room.json");
     write_atomic(&file, serde_json::to_string_pretty(&value)?.as_bytes())?;
     set_private(&file)
@@ -221,6 +237,8 @@ pub fn save(app: &App, id: Option<&str>, save: &RoomSave) -> Result<Room> {
         agents: save.agents.clone(),
         lead: Some(save.lead.clone()),
         rules,
+        since: old.as_ref().map_or(0, |old| old.since),
+        cleared: old.as_ref().map_or(0, |old| old.cleared),
     };
     if old.is_none() {
         private(&root(app))?;
@@ -281,6 +299,141 @@ pub fn remove(app: &App, id: &str) -> Result<()> {
     Ok(())
 }
 
+// ---- a new beginning ----
+
+/// Begins a new conversation in a room: its agents get new chats, and read nothing of what was said up to
+/// here. The board stays as it is.
+pub fn renew(app: &App, id: &str) -> Result<Room> {
+    let _lock = paths::locked(app)?;
+    let mut room = load(app, id)?;
+    room.since = end(app, &room)?;
+    write(app, &room)?;
+    Ok(room)
+}
+
+/// Deletes for good what was said in a room, with the chats of its agents and its threads. Nothing is changed
+/// while one of them is open. As soon as `room.json` says so nobody reads any of it, and what is left of it
+/// goes the next time, see [`finish`]. Tells what stays, and why.
+pub fn clear(app: &App, id: &str) -> Result<Vec<String>> {
+    let room = {
+        let _lock = paths::locked(app)?;
+        let mut room = load(app, id)?;
+        // a chat may be of a line that never came to the board, as when the computer went off
+        let began = unused(app, id)?.into_iter().map(|(_, meta)| {
+            let number = |key: &str, name: &str| meta.get(key).and_then(|of| of[name].as_u64());
+            number(chat::THREAD, "seq").unwrap_or_else(|| number(chat::ROOM, "since").unwrap_or_default() + 1)
+        });
+        room.cleared = began.max().unwrap_or_default().max(end(app, &room)?);
+        room.since = room.cleared;
+        write(app, &room)?;
+        room
+    };
+    Ok(finish(app, &room))
+}
+
+/// Takes away what is still there of what the user has deleted. Tells what stays, and why.
+pub fn finish(app: &App, room: &Room) -> Vec<String> {
+    if room.cleared == 0 {
+        return Vec::new();
+    }
+    let mut left = Vec::new();
+    if let Err(error) = empty(app, room) {
+        left.push(format!("the board stays: {error}"));
+    }
+    let metas: Vec<(String, Settings)> = metas(app).collect();
+    let of = |meta: &Settings, key: &str| meta.get(key).cloned().unwrap_or_default();
+    let is_gone = |meta: &Settings| {
+        let began = of(meta, chat::THREAD);
+        let member = of(meta, chat::ROOM);
+        match began["room"] == room.id.as_str() {
+            true => began["seq"].as_u64().unwrap_or_default() <= room.cleared,
+            false => member["id"] == room.id.as_str() && member["since"].as_u64().unwrap_or_default() < room.cleared,
+        }
+    };
+    let gone = metas.iter().filter(|(_, meta)| is_gone(meta));
+    left.extend(discard(app, gone.map(|(id, _)| id.clone())));
+    left
+}
+
+/// These chats with those of their helpers, each with the one that it helps. What a helper was told is a part of
+/// that one, and nothing else leads there: so a helper stands before it.
+fn with_helpers(app: &App, chats: impl IntoIterator<Item = String>) -> Vec<(String, Option<String>)> {
+    let helpers: Vec<(String, String)> = metas(app)
+        .filter_map(|(id, meta)| Some((id, meta.get("parent_chat")?.as_str()?.to_string())))
+        .collect();
+    let mut all: Vec<(String, Option<String>)> = chats.into_iter().map(|chat| (chat, None)).collect();
+    let mut at = 0;
+    while at < all.len() {
+        let helped = all[at].0.clone();
+        for (id, _) in helpers.iter().filter(|(_, parent)| *parent == helped) {
+            if !all.iter().any(|(known, _)| known == id) {
+                all.push((id.clone(), Some(helped.clone())));
+            }
+        }
+        at += 1;
+    }
+    all.reverse();
+    all
+}
+
+/// Takes the lines out of a board that the user has deleted.
+fn empty(app: &App, room: &Room) -> Result<()> {
+    let file = board_file(app, &room.id)?;
+    let text = stored(&file)?;
+    match deleted(&text, room.cleared) {
+        0 => Ok(()),
+        gone => write_atomic(&file, &text.as_bytes()[gone..]),
+    }
+}
+
+/// Deletes chats that nothing leads to any more. Tells what stays, and why.
+pub fn discard(app: &App, chats: impl IntoIterator<Item = String>) -> Vec<String> {
+    let (mut left, mut stay) = (Vec::new(), BTreeSet::new());
+    for (chat, helps) in with_helpers(app, chats) {
+        if !stay.contains(&chat) {
+            // one that was opened since stays, and says so; the others go
+            match session::lock(app, &chat).and_then(|_lock| chat::discard(app, &chat)) {
+                Ok(None) => continue,
+                Ok(Some(what)) => {
+                    left.push(what);
+                    continue;
+                }
+                Err(error) => left.push(format!("the chat {chat} stays: {error}")),
+            }
+        }
+        stay.extend(helps); // it leads to the one that stays
+    }
+    left
+}
+
+/// The chats of a room, when neither one of them nor one of their helpers is open.
+pub fn unused(app: &App, id: &str) -> Result<Vec<(String, Settings)>> {
+    let chats = chats(app, id);
+    let all = with_helpers(app, chats.iter().map(|(chat, _)| chat.clone()));
+    nobody_has(app, all.iter().map(|(chat, _)| chat))?;
+    Ok(chats)
+}
+
+/// Refuses a room when somebody else than the one with these chats has one of it open.
+pub fn unused_beside(app: &App, id: &str, own: &BTreeSet<String>) -> Result<()> {
+    let chats = chats(app, id);
+    nobody_has(
+        app,
+        chats.iter().map(|(chat, _)| chat).filter(|chat| !own.contains(*chat)),
+    )
+}
+
+fn nobody_has<'a>(app: &App, chats: impl Iterator<Item = &'a String>) -> Result<()> {
+    for chat in chats {
+        if session::held(app, chat)? {
+            return Err(wrong(format!(
+                "The chat {chat} of this room is open. Stop the room first"
+            )));
+        }
+    }
+    Ok(())
+}
+
 // ---- what was said ----
 
 /// The end of a board, for the one that runs the room.
@@ -294,13 +447,13 @@ pub struct Board {
 impl Board {
     /// A line that was cut off, as when the computer went off, is closed: the next one stands by itself.
     pub fn open(app: &App, room: &str) -> Result<Board> {
-        load(app, room)?;
+        let own = load(app, room)?;
         let file = board_file(app, room)?;
         if !file.exists() {
             write_atomic(&file, b"")?;
             set_private(&file)?;
         }
-        let last = last(app, room)?.map_or(0, |line| line.seq);
+        let last = end(app, &own)?;
         if !fs::read(&file)?.ends_with(b"\n") && file.metadata()?.len() > 0 {
             append_line(&file, "")?;
         }
@@ -358,20 +511,48 @@ fn backwards(text: &str) -> impl Iterator<Item = Result<BoardLine>> + '_ {
     })
 }
 
-fn text(app: &App, room: &str) -> Result<String> {
-    match fs::read(board_file(app, room)?) {
+fn stored(board: &Path) -> Result<String> {
+    match fs::read(board) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
         // half a character may stand at its end
         text => Ok(String::from_utf8_lossy(&text?).into_owned()),
     }
 }
 
-pub(super) fn last(app: &App, room: &str) -> Result<Option<BoardLine>> {
-    backwards(&text(app, room)?).next().transpose()
+/// What a board tells, which is nothing that the user has deleted.
+fn text(app: &App, room: &Room) -> Result<String> {
+    let mut text = stored(&board_file(app, &room.id)?)?;
+    text.drain(..deleted(&text, room.cleared));
+    Ok(text)
+}
+
+/// How many bytes at the beginning of a board are lines up to this one.
+fn deleted(text: &str, cleared: u64) -> usize {
+    if cleared == 0 {
+        return 0;
+    }
+    let stays = |line: &str| {
+        let line: Option<Value> = serde_json::from_str(line).ok();
+        line.and_then(|line| line["seq"].as_u64())
+            .is_some_and(|seq| seq > cleared)
+    };
+    let lines = text.split_inclusive('\n');
+    lines.take_while(|line| !stays(line)).map(str::len).sum()
+}
+
+/// The number of the last line that was ever written on a board.
+pub(super) fn end(app: &App, room: &Room) -> Result<u64> {
+    let last = backwards(&text(app, room)?).next().transpose()?;
+    Ok(ended(room, last.as_ref()))
+}
+
+/// No number is used twice, also when the computer went off before the last lines were on the disk.
+fn ended(room: &Room, last: Option<&BoardLine>) -> u64 {
+    last.map_or(0, |line| line.seq).max(room.since)
 }
 
 /// The lines with these numbers, both ends among them.
-pub fn lines(app: &App, room: &str, from: u64, upto: u64) -> Result<Vec<BoardLine>> {
+pub fn lines(app: &App, room: &Room, from: u64, upto: u64) -> Result<Vec<BoardLine>> {
     let text = text(app, room)?;
     let mut lines = Vec::new();
     for line in backwards(&text) {
@@ -388,7 +569,7 @@ pub fn lines(app: &App, room: &str, from: u64, upto: u64) -> Result<Vec<BoardLin
 }
 
 /// The last `most` lines before the one with the number `before`, and whether there are others before them.
-pub fn page(app: &App, room: &str, before: u64, most: usize) -> Result<(Vec<BoardLine>, bool)> {
+pub fn page(app: &App, room: &Room, before: u64, most: usize) -> Result<(Vec<BoardLine>, bool)> {
     let text = text(app, room)?;
     let mut lines = Vec::new();
     for line in backwards(&text) {
@@ -408,6 +589,7 @@ pub fn page(app: &App, room: &str, before: u64, most: usize) -> Result<(Vec<Boar
 
 /// What the list of rooms tells of a board.
 pub struct Sum {
+    /// The number of the last line that was ever written there.
     pub last: u64,
     /// Unix seconds of the last line.
     pub updated: Option<i64>,
@@ -415,12 +597,15 @@ pub struct Sum {
     pub threads: Vec<ThreadItem>,
 }
 
-pub fn sum(app: &App, room: &str) -> Result<Sum> {
+pub fn sum(app: &App, room: &Room) -> Result<Sum> {
     let text = text(app, room)?;
     let last = backwards(&text).next().transpose()?;
     let mut recent = Vec::new();
     for line in backwards(&text) {
         let line = line?;
+        if line.seq <= room.since {
+            break; // nobody answers what a conversation that is over has asked
+        }
         let asks = is_asked(&line);
         recent.push(line);
         if asks {
@@ -429,7 +614,7 @@ pub fn sum(app: &App, room: &str) -> Result<Sum> {
     }
     recent.reverse();
     Ok(Sum {
-        last: last.as_ref().map_or(0, |line| line.seq),
+        last: ended(room, last.as_ref()),
         updated: last.map(|line| line.at),
         unanswered: unanswered(&recent),
         threads: threads(&text)?,
@@ -499,27 +684,56 @@ pub fn brief(text: &str) -> Option<String> {
 
 // ---- the chats ----
 
-/// The metas of all chats that belong to a room: those of its agents, also of one that has left, and its
-/// threads.
-pub fn chats(app: &App, room: &str) -> Vec<(String, Settings)> {
+/// The metas of all chats.
+fn metas(app: &App) -> impl Iterator<Item = (String, Settings)> + '_ {
     let chats = chat::folders(app).into_iter();
-    let chats = chats.filter_map(|id| Some((id.clone(), chat::stored(app, &id).ok()?)));
-    chats
+    chats.filter_map(|id| Some((id.clone(), chat::stored(app, &id).ok()?)))
+}
+
+/// The metas of all chats that belong to a room: those of its agents, also of one that has left or of a
+/// conversation that is over, and its threads.
+pub fn chats(app: &App, room: &str) -> Vec<(String, Settings)> {
+    metas(app)
         .filter(|(_, meta)| chat::in_room(meta).as_deref() == Some(room))
         .collect()
 }
 
+/// Whose chat this is in the conversation that goes on in a room.
+fn member<'a>(room: &Room, meta: &'a Settings) -> Option<&'a str> {
+    let own = meta.get(chat::ROOM)?;
+    let since = own["since"].as_u64().unwrap_or_default();
+    (own["id"] == room.id.as_str() && since == room.since).then(|| meta.get(AGENT)?.as_str())?
+}
+
+/// The agents of a room that have a chat in which something was said, with that.
+pub fn talks(app: &App, room: &Room) -> Vec<(String, String)> {
+    let chats = chats(app, &room.id);
+    let said = |id: &str| {
+        let file = chat::folder(app, id).map(|folder| folder.join("messages.jsonl"));
+        file.is_ok_and(|file| file.metadata().is_ok_and(|file| file.len() > 0))
+    };
+    let own = room.agents.iter().filter_map(|agent| {
+        let (id, _) = chats.iter().find(|(_, meta)| member(room, meta) == Some(agent))?;
+        said(id).then(|| (agent.clone(), id.clone()))
+    });
+    own.collect()
+}
+
 /// The chat of an agent in a room, a new one when it has none. One that was away gets its own back.
 pub fn chat_of(app: &App, room: &Room, agent: &str) -> Result<String> {
-    let own = |meta: &Settings| meta.contains_key(chat::ROOM) && meta.get(AGENT).and_then(Value::as_str) == Some(agent);
-    if let Some((id, _)) = chats(app, &room.id).into_iter().find(|(_, meta)| own(meta)) {
+    let mut chats = chats(app, &room.id).into_iter();
+    if let Some((id, _)) = chats.find(|(_, meta)| member(room, meta) == Some(agent)) {
         return Ok(id);
+    }
+    let mut place = json!({"id": room.id, "read": room.since});
+    if room.since > 0 {
+        place["since"] = room.since.into();
     }
     let mut more = Settings::new();
     more.insert("title".into(), room.name.as_str().into());
     more.insert("cwd".into(), room.folder.display().to_string().into());
     more.insert(AGENT.into(), agent.into());
-    more.insert(chat::ROOM.into(), json!({"id": room.id, "read": 0}));
+    more.insert(chat::ROOM.into(), place);
     chat::make(app, more)
 }
 

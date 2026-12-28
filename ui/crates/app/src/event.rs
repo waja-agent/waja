@@ -327,6 +327,18 @@ pub enum Action {
         agent: String,
         again: bool,
     },
+    /// Begins a new conversation in a room, of which its agents know nothing yet.
+    RenewRoom {
+        room: String,
+    },
+    /// Has each agent of a room keep a summary in the place of its conversation.
+    CompactRoom {
+        room: String,
+    },
+    /// Deletes for good what was said in a room.
+    ClearRoom {
+        room: String,
+    },
     /// Gives an agent a task that begins from something that was said. It opens as soon as it is there.
     BeginThread {
         from: ThreadFrom,

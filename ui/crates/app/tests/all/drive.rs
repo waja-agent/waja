@@ -262,6 +262,9 @@ fn ordered(order: &ToKeeper) -> String {
             again: true,
         } => format!("ask {agent} again in {room}"),
         ToKeeper::RoomAnswer { room, agent, .. } => format!("go on without {agent} in {room}"),
+        ToKeeper::RoomNewTalk { room } => format!("new conversation in {room}"),
+        ToKeeper::RoomCompact { room, .. } => format!("compact {room}"),
+        ToKeeper::RoomClear { room } => format!("delete what was said in {room}"),
         ToKeeper::RoomStop { room } => format!("stop room {room}"),
         ToKeeper::RoomClose { room } => format!("close room {room}"),
         ToKeeper::RoomThread(new) => {

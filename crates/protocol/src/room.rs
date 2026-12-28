@@ -125,8 +125,11 @@ pub struct RoomItem {
     pub lead: Option<String>,
     /// Unix seconds of the last line.
     pub updated: i64,
-    /// The `seq` of the last line, 0 without one.
+    /// The `seq` of the last line, also of one that was deleted since. 0 when there was none.
     pub last: u64,
+    /// The last line of the conversation before this one, 0 when there was none. The agents know nothing up
+    /// to it.
+    pub since: u64,
     /// Whether the last message of the user has no answer yet.
     pub rests: bool,
     pub threads: Vec<ThreadItem>,
@@ -193,6 +196,8 @@ pub struct RoomNow {
     pub agents: Vec<AgentNow>,
     /// The agents that have not answered another one, which waits for the user to say what comes of it.
     pub silent: Vec<String>,
+    /// How many of the chats of its agents are compacted, and how many are to be. `None` when none is.
+    pub compacts: Option<(u64, u64)>,
 }
 
 /// Why an agent has a turn.
@@ -447,6 +452,7 @@ impl RoomItem {
             lead: some_text(kind, o, "lead")?,
             updated: time(kind, o, "updated")?,
             last: number(kind, o, "last")?,
+            since: some_number(kind, o, "since")?.unwrap_or_default(),
             rests: flag(kind, o, "rests")?,
             threads: ThreadItem::list(kind, o)?,
             rules: RoomRules::read(kind, o)?,
@@ -463,6 +469,7 @@ impl RoomItem {
         put_some(&mut o, "lead", &self.lead);
         put(&mut o, "updated", self.updated);
         put(&mut o, "last", self.last);
+        put_some(&mut o, "since", &Some(self.since).filter(|since| *since > 0));
         put(&mut o, "rests", self.rests);
         if !self.threads.is_empty() {
             let threads: Vec<Value> = self.threads.iter().map(ThreadItem::value).collect();
@@ -539,6 +546,14 @@ impl RoomNow {
                     true => texts(kind, o, "silent")?,
                     false => Vec::new(),
                 },
+                compacts: match o.get("compacts") {
+                    None => None,
+                    Some(how) => {
+                        let how = how.as_object();
+                        let how = how.ok_or_else(|| format!("{kind}: field compacts must be an object"))?;
+                        Some((number(kind, how, "done")?, number(kind, how, "all")?))
+                    }
+                },
             })
         })
     }
@@ -561,6 +576,12 @@ impl RoomNow {
         put(&mut o, "agents", self.agents.iter().map(agent).collect::<Vec<_>>());
         if !self.silent.is_empty() {
             put(&mut o, "silent", self.silent.clone());
+        }
+        if let Some((done, all)) = self.compacts {
+            let mut how = Object::new();
+            put(&mut how, "done", done);
+            put(&mut how, "all", all);
+            put(&mut o, "compacts", how);
         }
         Value::Object(o)
     }

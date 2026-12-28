@@ -546,7 +546,10 @@ fn a_scene_is_the_same_every_time() {
         assert_eq!(once(), once(), "{name}");
         let mut first = runtime(*scene, true, size);
         // A modal can hide the sidebar from accessibility while it still paints.
-        if first.state.shell.chats().iter().any(|chat| chat.works()) {
+        let shell = &first.state.shell;
+        let compacts = |id: &str| shell.room(id).is_some_and(|room| room.compacts().is_some());
+        let compacts = shell.rooms().iter().any(|item| compacts(&item.id));
+        if compacts || shell.chats().iter().any(|chat| chat.works()) {
             if *name == "window-works" {
                 assert_ne!(
                     format!("{:?}", first.instances),
@@ -554,7 +557,7 @@ fn a_scene_is_the_same_every_time() {
                     "the busy indicator should turn"
                 );
             }
-            // Only active chats animate. Reduce Motion must freeze them too.
+            // Only active chats and a room that compacts animate. Reduce Motion must freeze them too.
             first.set_system_reduced_motion(true);
             first.frame(0.);
         }

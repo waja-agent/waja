@@ -7,7 +7,7 @@ const THREE: [(&str, Files); 3] = [("ann", Files::Read), ("ben", Files::Read), (
 
 impl Stage {
     /// Changes the rules of the room.
-    fn sets(&self, rules: Value) {
+    pub(super) fn sets(&self, rules: Value) {
         let RoomDetail { item, .. } = self.detail();
         let mut form = json!({"name": item.name, "folder": item.folder, "agents": item.agents, "lead": item.lead});
         form.as_object_mut().unwrap().extend(rules.as_object().unwrap().clone());

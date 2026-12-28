@@ -2231,6 +2231,7 @@ fn the_rooms_go_through_the_desk() {
         lead: Some("ann".into()),
         updated: 1_800_000_000,
         last: 0,
+        since: 0,
         rests: false,
         threads: vec![],
         broken: None,

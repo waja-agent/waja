@@ -540,6 +540,9 @@ fn room_of(order: &ToKeeper) -> Option<String> {
         ToKeeper::RoomSay { room, .. }
         | ToKeeper::RoomGoOn { room, .. }
         | ToKeeper::RoomAnswer { room, .. }
+        | ToKeeper::RoomNewTalk { room }
+        | ToKeeper::RoomCompact { room, .. }
+        | ToKeeper::RoomClear { room }
         | ToKeeper::RoomStop { room }
         | ToKeeper::RoomClose { room } => Some(room.clone()),
         ToKeeper::RoomThread(thread) => thread.room.clone(),

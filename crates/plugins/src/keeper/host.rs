@@ -32,6 +32,7 @@ use super::program::{Program, Said};
 use super::wire;
 use rooms::{Part, Rooms};
 
+mod fresh;
 mod rooms;
 mod threads;
 
@@ -511,6 +512,9 @@ impl Host {
             | ToKeeper::RoomThread(_)
             | ToKeeper::RoomGoOn { .. }
             | ToKeeper::RoomAnswer { .. }
+            | ToKeeper::RoomNewTalk { .. }
+            | ToKeeper::RoomCompact { .. }
+            | ToKeeper::RoomClear { .. }
             | ToKeeper::RoomStop { .. }
             | ToKeeper::RoomClose { .. }
             | ToKeeper::RoomsChanged {} => self.room_order(line),
@@ -1092,7 +1096,8 @@ impl Host {
 
     pub(super) fn over(&self, now: Instant) -> bool {
         let idle = self.idle.is_some_and(|since| since + self.times.idle <= now);
-        self.chats.is_empty() && (self.ends || self.retires || idle)
+        let clears = !self.rooms.clears.is_empty(); // which goes on as soon as the last chat has ended
+        self.chats.is_empty() && !clears && (self.ends || self.retires || idle)
     }
 
     /// Tells all who wait for it that the keeper has ended. What is given ends when they have been told.

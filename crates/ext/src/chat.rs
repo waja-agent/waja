@@ -30,7 +30,7 @@ use crate::{agent, agents, input};
 /// Inputs kept in `inputs.json`.
 pub const INPUTS: usize = 10;
 /// In the meta of the chat that an agent has in a room: `{"id": <room>, "read": <the last line of the
-/// board that it knows>}`.
+/// board that it knows>, "since": <the last line of the conversation before its own, if there was one>}`.
 pub const ROOM: &str = "room";
 /// In the meta of a thread: `{"room" or "chat": <id>, "seq", "title", "state", "says"}`, where it began,
 /// and how it stands.

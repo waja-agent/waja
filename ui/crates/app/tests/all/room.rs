@@ -103,6 +103,7 @@ fn now(agents: Vec<AgentNow>) -> RoomNow {
         rests: false,
         agents,
         silent: vec![],
+        compacts: None,
     }
 }
 
@@ -417,6 +418,208 @@ fn a_room_is_closed_before_it_is_deleted() {
     assert_eq!(brief(&effects), ["query rooms", "rooms changed"]);
     assert!(d.shell.room(ROOM).is_none());
     assert_eq!(d.shell.open_room(), None);
+}
+
+// ---- a new beginning ----
+
+fn renew() -> Action {
+    Action::RenewRoom { room: ROOM.into() }
+}
+
+fn compact() -> Action {
+    Action::CompactRoom { room: ROOM.into() }
+}
+
+fn clear() -> Action {
+    Action::ClearRoom { room: ROOM.into() }
+}
+
+fn talked_over() -> [BoardLine; 2] {
+    [line(1, "", &["ann"], "หนึ่ง"), line(2, "ann", &[], "สอง")]
+}
+
+/// `item` once all that it has is over.
+fn over(item: &RoomItem) -> RoomItem {
+    RoomItem {
+        since: item.last,
+        rests: false,
+        ..item.clone()
+    }
+}
+
+impl Drive {
+    /// It is told that something else took the place of what was said, and reads that.
+    fn turned(&mut self, item: &RoomItem, lines: &[BoardLine]) {
+        let effects = self.news(RoomNews::Changed { room: ROOM.into() });
+        self.answer(call(&effects, "query room r1"), Ok(&told(item, lines, false)));
+    }
+}
+
+#[test]
+fn a_new_conversation_begins_once_and_the_lines_stay() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    (item.last, item.rests) = (2, true);
+    let mut d = opened(item.clone(), &talked_over());
+    assert_eq!(brief(&d.act(renew())), ["new conversation in r1"]);
+    assert!(d.shell.room(ROOM).unwrap().turns);
+    assert!(d.act(renew()).is_empty() && d.act(clear()).is_empty(), "one at a time");
+    d.turned(&over(&item), &talked_over());
+    let room = d.shell.room(ROOM).unwrap();
+    assert_eq!((room.item.since, room.turns, room.rests()), (2, false, false));
+    assert_eq!(d.board(), [1, 2]);
+}
+
+#[test]
+fn what_was_deleted_is_not_seen_any_more_and_what_came_since_is() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    item.last = 2;
+    item.threads = vec![thread(THREAD, "เทียบยอด", "ben", 1)];
+    let mut d = opened(item.clone(), &talked_over());
+    let effects = d.act(Action::OpenThread { thread: THREAD.into() });
+    d.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[])));
+    assert!(d.shell.open_thread().is_some());
+    assert_eq!(brief(&d.act(clear())), ["delete what was said in r1"]);
+    // a list that was read before that
+    let list = d.act(Action::LoadRooms);
+    let effects = d.news(RoomNews::Changed { room: ROOM.into() });
+    call(&effects, "query rooms");
+    d.news(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(3, "", &["ann"], "ใหม่"),
+    });
+    let empty = RoomItem {
+        threads: vec![],
+        ..over(&item)
+    };
+    d.answer(call(&effects, "query room r1"), Ok(&told(&empty, &[], false)));
+    d.answer(call(&list, "query rooms"), Ok(&rooms(&[item])));
+    assert_eq!(d.board(), [3]);
+    let room = d.shell.room(ROOM).unwrap();
+    assert!(room.item.threads.is_empty() && !room.earlier && !room.turns);
+    assert_eq!((room.item.since, room.item.last), (2, 3));
+    assert!(d.shell.open_thread().is_none());
+}
+
+/// An answer that was on its way when it was deleted still has the lines.
+#[test]
+fn an_older_answer_brings_nothing_back() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    item.last = 2;
+    let mut d = opened(item.clone(), &talked_over());
+    d.act(clear());
+    let old = d.news(RoomNews::Changed { room: ROOM.into() });
+    let new = d.news(RoomNews::Changed { room: ROOM.into() });
+    d.answer(call(&new, "query room r1"), Ok(&told(&over(&item), &[], false)));
+    d.answer(call(&old, "query room r1"), Ok(&told(&item, &talked_over(), false)));
+    assert!(d.board().is_empty());
+    // and what cannot be read is not shown as if it were there
+    let mut d = opened(item.clone(), &talked_over());
+    let effects = d.news(RoomNews::Changed { room: ROOM.into() });
+    d.news(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(3, "", &["ann"], "ใหม่"),
+    });
+    d.answer(call(&effects, "query room r1"), Err("no"));
+    assert_eq!(d.board(), [3]);
+    assert!(d.note().is_some());
+}
+
+/// Whoever has deleted it was gone before it could say so.
+#[test]
+fn what_was_deleted_unheard_goes_with_the_next_look() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    item.last = 2;
+    item.threads = vec![thread(THREAD, "เทียบยอด", "ben", 1)];
+    let mut d = opened(item.clone(), &talked_over());
+    let effects = d.act(Action::OpenThread { thread: THREAD.into() });
+    d.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[])));
+    d.act(clear());
+    let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+    let empty = RoomItem {
+        threads: vec![],
+        ..over(&item)
+    };
+    d.answer(call(&effects, "query room r1"), Ok(&told(&empty, &[], false)));
+    assert!(d.board().is_empty() && d.shell.open_thread().is_none());
+    // the same when somebody has said something since
+    let mut d = opened(item, &talked_over());
+    let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+    let last = RoomItem { last: 3, ..empty };
+    let new = [line(3, "", &["ann"], "ใหม่")];
+    d.answer(call(&effects, "query room r1"), Ok(&told(&last, &new, false)));
+    assert_eq!(d.board(), [3]);
+}
+
+#[test]
+fn nothing_is_over_while_a_room_works_or_with_a_keeper_from_before() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    item.last = 2;
+    let mut d = opened(item, &talked_over());
+    let busy = [
+        now(vec![works("ann")]),
+        now(vec![in_thread("ben", THREAD, Doing::Works)]),
+        RoomNow {
+            silent: vec!["ben".into()],
+            ..now(vec![])
+        },
+        RoomNow {
+            compacts: Some((0, 2)),
+            ..now(vec![])
+        },
+    ];
+    for busy in busy {
+        d.news(RoomNews::Now(vec![busy]));
+        for action in [renew(), compact(), clear()] {
+            assert!(orders(&d.act(action)).is_empty());
+        }
+    }
+    d.news(RoomNews::Now(vec![]));
+    d.news(RoomNews::In(RoomsIn::OldKeeper));
+    for action in [renew(), compact(), clear()] {
+        assert!(orders(&d.act(action)).is_empty(), "it would never answer");
+    }
+    assert!(!d.shell.room(ROOM).unwrap().turns);
+}
+
+#[test]
+fn each_agent_keeps_a_summary_with_the_rights_of_now() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    item.last = 2;
+    let mut d = opened(item, &talked_over());
+    let effects = d.act(compact());
+    let rights = d.shell.settings().rights();
+    let room = ROOM.into();
+    assert_eq!(orders(&effects), [&ToKeeper::RoomCompact { room, rights }]);
+    d.news(RoomNews::Now(vec![RoomNow {
+        compacts: Some((1, 2)),
+        ..now(vec![])
+    }]));
+    let room = d.shell.room(ROOM).unwrap();
+    assert_eq!(
+        (room.compacts(), room.turns, room.is_quiet()),
+        (Some((1, 2)), false, false)
+    );
+    d.news(RoomNews::Now(vec![]));
+    assert!(d.shell.room(ROOM).unwrap().is_quiet());
+    assert_eq!(d.board(), [1, 2]);
+}
+
+#[test]
+fn a_new_beginning_that_is_refused_can_be_wanted_again() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    item.last = 2;
+    let mut d = opened(item, &talked_over());
+    d.act(clear());
+    d.news(RoomNews::Refused {
+        room: Some(ROOM.into()),
+        text: "Somebody works in the room. Stop the room first".into(),
+    });
+    assert!(d.note().is_some() && !d.shell.room(ROOM).unwrap().turns);
+    assert_eq!(d.board(), [1, 2]);
+    assert_eq!(brief(&d.act(clear())), ["delete what was said in r1"]);
+    // nobody is left to answer
+    d.news(RoomNews::In(RoomsIn::Keeper));
+    assert!(!d.shell.room(ROOM).unwrap().turns);
 }
 
 /// Whoever was to close it is gone, and the next one has not heard of that.
@@ -1871,6 +2074,87 @@ fn the_settings_show_the_folder_and_can_delete_the_room() {
     assert!(w.has("alertdialog", "ลบห้อง ห้อง r1?"));
 }
 
+const RENEW: &str = "เริ่มบทสนทนาใหม่";
+const COMPACT: &str = "ย่อบริบท";
+const CLEAR: &str = "ลบประวัติ";
+
+impl Window {
+    /// Whether these buttons can be pressed now.
+    fn can(&mut self, names: [&str; 3]) -> [bool; 3] {
+        let tree = self.rt.accessibility_tree();
+        names.map(|name| {
+            let is = |node: &&rune::a11y::Node| node.role() == Role::Button && node.label() == Some(name);
+            let node = tree.nodes.iter().map(|(_, node)| node).find(is);
+            !node.unwrap_or_else(|| panic!("no button {name}")).is_disabled()
+        })
+    }
+}
+
+#[test]
+fn the_history_of_a_room_is_in_its_settings() {
+    let mut w = with_thread(WIDE);
+    w.button(SETTINGS);
+    w.down_the_settings();
+    w.ordered();
+    let all = [RENEW, COMPACT, CLEAR];
+    assert_eq!(w.can(all), [true; 3]);
+    w.button(RENEW);
+    assert_eq!(w.ordered(), ["new conversation in r1"]);
+    assert_eq!(w.can(all), [false; 3], "until it is answered");
+    w.rooms(RoomNews::Changed { room: ROOM.into() });
+    let room = w.rt.state.shell.room(ROOM).unwrap();
+    let (item, lines) = (over(room.item), room.lines.to_vec());
+    let effects = w.did();
+    w.answer(call(&effects, "query room r1"), Ok(&told(&item, &lines, false)));
+    w.settle();
+    assert!(w.says_it("บทสนทนาใหม่เริ่มตรงนี้"), "{:?}", w.texts());
+    assert!(
+        !w.has("button", "เริ่มเธรดจากข้อความนี้"),
+        "nothing begins from what is over"
+    );
+    assert_eq!(w.can(all), [false, false, true], "nothing new was said");
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(4, "", &["ann"], "ใหม่"),
+    });
+    w.button(COMPACT);
+    assert_eq!(w.ordered(), ["compact r1"]);
+    w.rooms(RoomNews::Now(vec![RoomNow {
+        compacts: Some((1, 2)),
+        ..now(vec![])
+    }]));
+    assert!(w.says_it("เสร็จ 1 จาก 2") && !w.has_button(COMPACT), "{:?}", w.texts());
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert_eq!(w.can(all), [false; 3]);
+    assert!(w.says_it("ห้องกำลังทำงาน หยุดห้องก่อนจึงจะใช้ปุ่มเหล่านี้ได้"));
+}
+
+#[test]
+fn what_was_said_is_deleted_only_after_a_question() {
+    let mut w = with_thread(WIDE);
+    w.button(SETTINGS);
+    w.down_the_settings();
+    w.ordered();
+    w.button(CLEAR);
+    assert!(w.has("alertdialog", "ลบประวัติของห้อง ห้อง r1?"));
+    for says in [
+        "ข้อความในห้องและบทสนทนาของเอเจนต์ถูกลบถาวร กู้คืนไม่ได้",
+        "ห้อง ค่าที่ตั้งไว้ สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่",
+        "เธรดของห้อง 1 เธรดถูกลบด้วย",
+        "คำสั่งที่ค้างในเทอร์มินัลของห้องนี้จะหยุด",
+    ] {
+        assert!(w.says_it(says), "{says}: {:?}", w.texts());
+    }
+    assert!(w.ordered().is_empty());
+    // somebody has begun to work meanwhile
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert!(!w.has("alertdialog", "ลบประวัติของห้อง ห้อง r1?"));
+    w.rooms(RoomNews::Now(vec![]));
+    w.wait(1.0);
+    w.tap("clear-room");
+    assert_eq!(w.ordered(), ["delete what was said in r1"]);
+}
+
 #[test]
 fn a_member_leads_to_its_page() {
     let mut w = seen(&three(), &[]);
@@ -2119,6 +2403,7 @@ fn with_thread(size: (f32, f32)) -> Window {
         ..thread(THREAD, "เทียบยอดกับการคืนสินค้า", "ben", 2)
     };
     let item = RoomItem {
+        last: 3,
         threads: vec![done],
         ..three()
     };

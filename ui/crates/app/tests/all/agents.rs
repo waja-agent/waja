@@ -2507,6 +2507,7 @@ fn at_work(agents: &[&str]) -> Event {
         rests: false,
         agents: agents.iter().map(now).collect(),
         silent: vec![],
+        compacts: None,
     }]))
 }
 

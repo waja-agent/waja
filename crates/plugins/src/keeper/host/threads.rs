@@ -116,7 +116,7 @@ impl Host {
         match (new.room, new.chat) {
             (Some(room), None) => {
                 self.runs_room(&room)?;
-                let quote = self.rooms.runs(&room)?.line(&app, new.seq)?.text;
+                let quote = self.rooms.runs(&room)?.begin_from(&app, new.seq)?.text;
                 let new = New {
                     from: None,
                     agent: new.agent,
