@@ -87,6 +87,24 @@ static NSArray *action(NSFileHandle *writer, NSFileHandle *reader, NSString *act
     return response;
 }
 
+/// What Rune does as the browser leaves the screen and comes back: the pane is another one each time.
+static void comesBack(NSWindow *window, NSString *home, NSFileHandle *writer, NSFileHandle *reader) {
+    __weak NSView *before;
+    for (int time = 0; time < 2; time++) {
+        @autoreleasepool {
+            NSView *box = [[RuneNativeViewContainer alloc] initWithFrame:window.contentView.bounds];
+            [window.contentView addSubview:box];
+            until(^BOOL { return box.subviews.count == 1; }, @"mount");
+            before = box.subviews.firstObject;
+            [writer writeData:[[home stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
+            NSArray *opened = action(writer,reader,@"open",0,home);
+            NSCAssert([opened[1] boolValue] && [opened[2] containsString:@"Waja browser test"],@"%@",opened);
+            [box removeFromSuperview];
+        }
+        until(^BOOL { return !before; }, @"pane is gone");
+    }
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         NSCAssert(argc == 2, @"Expected a loopback URL");
@@ -102,10 +120,17 @@ int main(int argc, char **argv) {
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,500,400)
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         window.alphaValue = 0;
-        NSView *box = [[RuneNativeViewContainer alloc] initWithFrame:window.contentView.bounds];
-        [window.contentView addSubview:box];
         [window orderFront:nil];
         if (!checkShortcuts(window)) return 1;
+        NSString *path = [NSString stringWithFormat:@"/dev/fd/%s",getenv("WAJA_BROWSER_FD")];
+        NSFileHandle *writer = [NSFileHandle fileHandleForWritingAtPath:path];
+        NSCAssert(writer, @"Desktop navigation channel");
+        NSString *fd = [NSString stringWithFormat:@"/dev/fd/%s",getenv("WAJA_BROWSER_REPLY_FD")];
+        NSFileHandle *reader = [NSFileHandle fileHandleForReadingAtPath:fd];
+        NSCAssert(reader,@"Missing private response channel");
+        comesBack(window,home,writer,reader);
+        NSView *box = [[RuneNativeViewContainer alloc] initWithFrame:window.contentView.bounds];
+        [window.contentView addSubview:box];
         until(^BOOL { return box.subviews.count == 1; }, @"mount");
         NSView *pane = box.subviews.firstObject;
         NSView *page = [pane valueForKey:@"page"];
@@ -130,17 +155,11 @@ int main(int argc, char **argv) {
             visit(bad);
             NSCAssert(page.hidden && !page.subviews.count, @"Unsafe URL");
         }
-        NSString *path = [NSString stringWithFormat:@"/dev/fd/%s",getenv("WAJA_BROWSER_FD")];
-        NSFileHandle *writer = [NSFileHandle fileHandleForWritingAtPath:path];
-        NSCAssert(writer, @"Desktop navigation channel");
         [writer writeData:[[NSString stringWithFormat:@"dark\n%@\n",home] dataUsingEncoding:NSUTF8StringEncoding]];
         until(^BOOL { return !page.hidden && [[pane valueForKey:@"external"] isEnabled]; }, @"load from chat");
         NSCAssert([pane.appearance.name isEqual:NSAppearanceNameDarkAqua], @"Dark browser toolbar");
         [writer writeData:[@"light\n" dataUsingEncoding:NSUTF8StringEncoding]];
         until(^BOOL { return [pane.appearance.name isEqual:NSAppearanceNameAqua]; }, @"light browser toolbar");
-        NSString *fd = [NSString stringWithFormat:@"/dev/fd/%s",getenv("WAJA_BROWSER_REPLY_FD")];
-        NSFileHandle *reader = [NSFileHandle fileHandleForReadingAtPath:fd];
-        NSCAssert(reader,@"Missing private response channel");
         NSArray *read = action(writer,reader,@"read",0,@"");
         NSCAssert([read[2] containsString:@"Waja browser test"] && ![read[2] containsString:@"masked"],@"%@",read);
         NSArray *typed = action(writer,reader,@"type",1,@"ทดสอบ");

@@ -6,7 +6,7 @@ use waja_app::port::{Incoming, RoomNews, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Page};
 use waja_protocol::{Doing, RoomBrowser, ToWaja};
 
-use super::{ROOM, SETTINGS, THREAD, held_thread, in_thread, line, now, seen, three, with_thread};
+use super::{ROOM, SETTINGS, THREAD, agents, cast, held_thread, in_thread, line, now, seen, three, with_thread};
 use crate::drive::{DONE, TURN, call};
 use crate::window::Window;
 
@@ -251,4 +251,20 @@ fn who_may_use_the_browser_is_chosen_where_there_is_one() {
     w.press("menuitemradio", "เฉพาะตัวหลัก");
     let (_, save) = w.saves().expect("it is kept at once");
     assert_eq!(save.rules.browser, Some(RoomBrowser::Lead));
+}
+
+/// The engine gives it to nobody who only reads, whatever is chosen here.
+#[test]
+fn the_settings_say_who_does_not_get_the_browser() {
+    const LACKS: &str = "เอเจนต์ที่อ่านอย่างเดียวไม่ได้ใช้เบราว์เซอร์";
+    let mut w = browses();
+    w.button(SETTINGS);
+    assert!(!w.says_it(LACKS), "{:?}", w.texts());
+    let mut all = cast();
+    all[1].settings.files = waja_protocol::Files::Read;
+    w.agents(Ok(&agents(all)));
+    assert!(w.says_it(LACKS), "{:?}", w.texts());
+    w.button("ทุกตัว · เบราว์เซอร์");
+    w.press("menuitemradio", "เฉพาะตัวหลัก");
+    assert!(!w.says_it(LACKS), "the lead may change files");
 }

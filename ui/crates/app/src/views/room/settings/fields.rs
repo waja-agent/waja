@@ -2,7 +2,7 @@
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Menu, MenuItem, Placement, TextArea, TextInput};
-use waja_protocol::{NoReply, RoomBrowser, RoomItem, RoomRules};
+use waja_protocol::{Files, NoReply, RoomBrowser, RoomItem, RoomRules};
 
 use super::{AROUND, Change, List, NAME, Place, Sub, Text, Typed, part, wrong};
 use crate::look::{self, Ground};
@@ -275,6 +275,19 @@ pub(super) fn rules(s: &Screen, on: &Ground, room: &RoomItem) -> El {
         let why = "ตัวดูแลงานที่เปิดอยู่เป็นรุ่นเก่า ค่าเหล่านี้มีผลหลังเปิด Waja ใหม่";
         lines(lang.text(why), on.wait).px(AROUND)
     });
+    // the same rule as in a chat of such an agent
+    let only_reads = |id: &String| {
+        s.shell
+            .agent(id)
+            .is_some_and(|agent| agent.settings.files == Files::Read)
+    };
+    let lacks = s.studio.embedded
+        && match rules.browser {
+            RoomBrowser::Every => room.agents.iter().any(only_reads),
+            RoomBrowser::Lead => room.lead.as_ref().is_some_and(only_reads),
+            RoomBrowser::None => false,
+        };
+    let lacks = lacks.then(|| lines(lang.text("เอเจนต์ที่อ่านอย่างเดียวไม่ได้ใช้เบราว์เซอร์"), on.mute).px(AROUND));
     part()
         .gap(4.)
         .child(drops(
@@ -299,6 +312,7 @@ pub(super) fn rules(s: &Screen, on: &Ground, room: &RoomItem) -> El {
             let who = lang.text(browses(rules.browser)).to_owned();
             drops(List::Browser, BROWSER, "เบราว์เซอร์", who)
         }))
+        .children(lacks)
         .children(old)
         .children(wrong(on, s.room.settings.wrong(&room.id, Place::Rules)).map(|why| why.px(AROUND)))
 }

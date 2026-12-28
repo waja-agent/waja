@@ -484,6 +484,9 @@ impl Language {
             "ส่งต่องานต่อคำขอ" => "Handoffs per request",
             "ถึง" => "To",
             "ทุกตัว" => "Every agent",
+            "เอเจนต์ที่อ่านอย่างเดียวไม่ได้ใช้เบราว์เซอร์" => {
+                "Agents that only read do not get the browser"
+            }
             "เฉพาะตัวหลัก" => "Only the lead",
             "ไม่ให้ใช้" => "Nobody",
             "เก็บความจำ" => "Keep memories",

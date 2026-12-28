@@ -89,9 +89,18 @@ static void evaluateControl(NSNumber *request, NSNumber *world, NSDictionary *ar
     });
 }
 static void runControl(NSNumber *request, NSDictionary *args) {
-    if (!controlledPane && !registration) {
+    if (!controlledPane.visibleBrowser) {
         for (WajaBrowser *pane in panes) {
-            if (pane.visibleBrowser) { controlledPane = pane; break; }
+            if (!pane.visibleBrowser) continue;
+            // The pane before may have gone without a word: as it is freed, the
+            // weak pointer to it is empty already. What was read there is stale.
+            if (registration) {
+                DROP(registration);
+                registration = NULL;
+                needsRead = YES;
+            }
+            controlledPane = pane;
+            break;
         }
     }
     cef_browser_t *browser = controlledPane.visibleBrowser;
