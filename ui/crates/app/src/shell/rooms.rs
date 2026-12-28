@@ -120,6 +120,8 @@ pub(super) struct Rooms {
     unsaved: Option<String>,
     /// What was not changed beside the form.
     refusal: Option<RoomRefusal>,
+    /// The app runs the rooms itself since a moment ago, and its program for that has not begun.
+    wakes: bool,
     /// Those that are deleted once nobody runs them.
     deleting: BTreeSet<String>,
     /// Those that are closed so that one of their agents can go.
@@ -146,6 +148,7 @@ impl Default for Rooms {
             saved: None,
             unsaved: None,
             refusal: None,
+            wakes: false,
             deleting: BTreeSet::new(),
             closing: BTreeSet::new(),
             turning: BTreeSet::new(),
@@ -641,6 +644,9 @@ impl Shell {
 
     /// Whoever ran them before may have written what nobody told the app.
     fn rooms_are_in(&mut self, place: RoomsIn, way: &mut Way) {
+        // the same is told again whenever that program ends, which is no reason to begin it
+        let is_new = self.rooms.place != RoomsIn::App;
+        self.rooms.wakes = place == RoomsIn::App && (is_new || self.rooms.wakes);
         self.rooms.place = place;
         self.rooms.turning.clear();
         self.threads_change_hands();
@@ -726,7 +732,11 @@ impl Shell {
         }
     }
 
-    pub(super) fn learn_rooms(&mut self, mut list: Vec<RoomItem>) {
+    pub(super) fn learn_rooms(&mut self, mut list: Vec<RoomItem>, way: &mut Way) {
+        // there may be a time for something in one of them, and nobody else looks at the clock
+        if !list.is_empty() && std::mem::take(&mut self.rooms.wakes) {
+            way.effects.push(Effect::Room(ToKeeper::RoomsChanged {}));
+        }
         for item in &mut list {
             // a line may have come since `waja` looked
             if let Some(old) = self.room_item(&item.id) {
@@ -777,10 +787,9 @@ impl Shell {
     pub(super) fn room_edited(&mut self, id: String, what: RoomEdit, result: Result<String, String>, way: &mut Way) {
         let sets_a_time = matches!(what, RoomEdit::Schedule { .. });
         match result {
-            Ok(text) => {
-                self.calls.forget_room(&id); // it may be from before that
-                self.room_told(id, None, Ok(text));
-            }
+            // the room has changed meanwhile, and nobody knows which of the two answers is older
+            Ok(_) if self.calls.reads_room(&id) => self.read_room(id, None, way),
+            Ok(text) => self.room_told(id, None, Ok(text)),
             Err(why) => {
                 self.rooms.refusal = Some(RoomRefusal {
                     room: id.clone(),
@@ -830,7 +839,11 @@ impl Shell {
                 let RoomDetail { item, .. } = *detail;
                 self.rooms.saved = Some(item.id.clone());
                 self.rooms.list.get_or_insert_default();
+                let id = item.id.clone();
                 self.know_room(item);
+                if self.calls.reads_room(&id) {
+                    self.read_room(id, None, way); // what was asked for may be from before that
+                }
             }
             Ok(_) => self.rooms.unsaved = Some(words::WAJA_NOT_UNDERSTOOD.into()),
             Err(why) => self.rooms.unsaved = Some(why),

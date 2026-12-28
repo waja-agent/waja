@@ -20,20 +20,21 @@ const BROWSER: &str = "room-browser";
 
 impl Screen {
     fn settings_text<R>(&self, which: Text, room: &RoomItem, show: impl FnOnce(&TextEdit) -> R) -> R {
-        let typed = &self.room.settings.texts[which as usize];
-        let anew = typed.anew(&room.id, which.of(room));
-        show(anew.as_ref().unwrap_or(&typed.edit))
+        let kept = which.of(room);
+        let typed = self.room.settings.texts.get(&(room.id.clone(), which));
+        let anew = typed.map_or_else(|| Some(Typed::new(kept, false)), |typed| typed.anew(kept));
+        show(&anew.as_ref().or(typed).expect("one of the two").edit)
     }
 
     fn settings_edit(&mut self, which: Text) -> Option<&mut TextEdit> {
-        let room = self.shell.room(self.shell.open_room()?)?;
-        let typed = &mut self.room.settings.texts[which as usize];
-        if let Some(edit) = typed.anew(&room.item.id, which.of(room.item)) {
-            *typed = Typed {
-                of: room.item.id.clone(),
-                kept: which.of(room.item).to_owned(),
-                edit,
-            };
+        let room = self.shell.room(self.shell.open_room()?)?.item;
+        let kept = which.of(room);
+        let settings = &mut self.room.settings;
+        settings.types_for.clone_from(&room.id);
+        let typed = settings.texts.entry((room.id.clone(), which));
+        let typed = typed.or_insert_with(|| Typed::new(kept, false));
+        if let Some(anew) = typed.anew(kept) {
+            *typed = anew;
         }
         Some(&mut typed.edit)
     }

@@ -382,8 +382,8 @@ impl Language {
                 "All of your agents are in this room"
             }
             "ห้องมีได้ไม่เกิน 8 ตัว" => "A room has 8 agents at most",
-            "งานที่เอเจนต์นี้ทำอยู่ในห้องจะหยุด" => {
-                "What this agent does in the room stops"
+            "งานที่เอเจนต์นี้ทำหรือรอคำตอบอยู่ในห้องจะหยุด" => {
+                "What this agent does or waits for in the room stops"
             }
             "เธรดของเอเจนต์นี้ในห้องหยุดด้วย" => {
                 "Its threads in the room stop too"
@@ -408,8 +408,8 @@ impl Language {
             "ข้อความในห้องและบทสนทนาของเอเจนต์ถูกลบถาวร กู้คืนไม่ได้" => {
                 "The messages in the room and the conversations of its agents are deleted for good. This cannot be undone"
             }
-            "ห้อง ค่าที่ตั้งไว้ สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่" => {
-                "The room, its settings, its members and the files in the working folder stay"
+            "ห้อง ค่าที่ตั้งไว้ ความจำ งานตามเวลา สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่" => {
+                "The room, its settings, its memory, its scheduled work, its members and the files in the working folder stay"
             }
             "ตัวดูแลงานที่เปิดอยู่เป็นรุ่นเก่า เปิด Waja ใหม่ก่อนจึงจะใช้ปุ่มเหล่านี้ได้" => {
                 "The keeper that runs is an older one. Open Waja again to use these buttons"

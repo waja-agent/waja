@@ -135,6 +135,7 @@ impl Talk {
                 self.answer(task, false);
             }
         }
+        self.settle(); // there may be no turn left for those that wait for theirs
     }
 
     /// Another one answers what calls nobody.

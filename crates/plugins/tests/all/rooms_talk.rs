@@ -571,3 +571,25 @@ fn a_room_has_as_many_turns_as_the_user_has_set() {
     assert!(talk.silent().is_empty());
     assert_eq!(begin(&mut talk, "a").cause, RoomCause::SumUp);
 }
+
+/// Who waits for a turn that there is none for any more would keep the room for ever.
+#[test]
+fn a_lower_limit_leaves_nobody_behind() {
+    // one is silent and waits for the user
+    let (mut talk, b, c) = asks_two(NoReply::Wait);
+    talk.ended(b.task, End::Failed, Some(5));
+    talk.ended(c.task, End::Said, Some(6));
+    assert_eq!((silent(&talk), talk.turns()), (names(&["b"]), 3));
+    talk.rules(3, NoReply::Wait);
+    let sums = begin(&mut talk, "a");
+    assert_eq!(sums.cause, RoomCause::SumUp);
+    talk.ended(sums.task, End::Said, Some(7));
+    assert!(!talk.goes_on());
+    // one has not begun yet
+    let mut talk = Talk::new(Some("a".into()));
+    talk.user(1, &names(&["a", "b"]));
+    let a = begin(&mut talk, "a");
+    talk.ended(a.task, End::Said, Some(2));
+    talk.rules(1, NoReply::GoOn);
+    assert_eq!(begin(&mut talk, "a").cause, RoomCause::SumUp);
+}

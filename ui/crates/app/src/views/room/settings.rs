@@ -2,7 +2,7 @@
 //! its folders and who is in it. All of it can be changed there, and each change is kept at once, one after
 //! the other.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use rune::{El, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
@@ -37,15 +37,18 @@ const AROUND: f32 = 8.;
 /// What the window knows of the settings beside what the shell does.
 #[derive(Default)]
 pub(super) struct Settings {
-    /// By [`Text`].
-    texts: [Typed; 3],
+    /// What was typed for each room. It stays until it is kept, also while the settings are closed.
+    texts: BTreeMap<(String, Text), Typed>,
+    /// The room that something was typed for last.
+    types_for: String,
     page: Sub,
     /// Whether those that can be added are seen, and the faces and colours of the room.
     adds: bool,
     looks: bool,
     /// For a picture: begins at the end.
     ends: bool,
-    memo: notes::Memo,
+    /// What the user is writing for each room to remember.
+    memos: BTreeMap<String, notes::Memo>,
     /// The list that is open.
     list: Option<List>,
     /// What the user has changed and is not on its way yet, with the room that it is about.
@@ -86,7 +89,7 @@ enum List {
 }
 
 /// The texts of a room.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Text {
     Name,
     Title,
@@ -94,6 +97,8 @@ enum Text {
 }
 
 impl Text {
+    const ALL: [Text; 3] = [Text::Name, Text::Title, Text::Instructions];
+
     fn of(self, item: &RoomItem) -> &str {
         match self {
             Text::Name => &item.name,
@@ -114,27 +119,27 @@ impl Text {
     }
 }
 
-/// A text of the room while it is changed.
-#[derive(Default)]
+/// A text of a room while it is changed.
 struct Typed {
-    of: String,
     /// What the room had when the field was filled.
     kept: String,
     edit: TextEdit,
 }
 
 impl Typed {
-    /// Another text for the field, when another room is seen by now or this one has got another. What the
-    /// user has typed stays.
-    fn anew(&self, room: &str, kept: &str) -> Option<TextEdit> {
+    fn new(kept: &str, focused: bool) -> Typed {
+        let mut edit = TextEdit::new(kept);
+        edit.focused = focused;
+        edit.set_caret(edit.text.len());
+        let kept = kept.to_owned();
+        Typed { kept, edit }
+    }
+
+    /// Another text for the field, when the room has got another one. What the user has typed stays.
+    fn anew(&self, kept: &str) -> Option<Typed> {
         let typed = self.edit.text.trim();
-        let goes = self.of != room || (self.kept != kept && (typed == self.kept || typed == kept));
-        goes.then(|| {
-            let mut edit = TextEdit::new(kept);
-            edit.focused = self.edit.focused && self.of == room;
-            edit.set_caret(edit.text.len());
-            edit
-        })
+        let goes = self.kept != kept && (typed == self.kept || typed == kept);
+        goes.then(|| Typed::new(kept, self.edit.focused))
     }
 }
 
@@ -264,6 +269,14 @@ impl Screen {
         self.shows_room_panel();
         self.act(Action::LoadAgents, tx); // there may be new ones
         if let Some(room) = self.shell.open_room().map(str::to_owned) {
+            let settings = &mut self.room.settings;
+            let typed = settings.texts.iter().filter(|((of, _), _)| *of == room);
+            let mut wrong =
+                typed.filter_map(|((_, which), typed)| Some((*which, which.wrong(typed.edit.text.trim())?)));
+            if let Some((which, why)) = wrong.next() {
+                let why = self.shell.settings().language.text(why).to_owned();
+                settings.wrong = Some((room.clone(), Place::Text(which), why)); // it was closed with that
+            }
             self.act(Action::LoadRoom { room }, tx); // an agent may have written a note
         }
         let (seen, first) = match what {
@@ -304,20 +317,34 @@ impl Screen {
     }
 
     pub(in crate::views) fn closes_room_settings(&mut self, tx: &mut Tx) {
-        for which in [Text::Name, Text::Title, Text::Instructions] {
-            self.keeps_text(which, tx);
-        }
-        self.room.settings.texts = Default::default(); // what cannot be is not there the next time
         self.room.settings.begins(false);
         self.close_panel();
+        self.keeps_room_texts(tx); // what cannot be is told in the window, and is there the next time
         self.back_to_field(tx);
+    }
+
+    /// The keyboard may still be in one of them.
+    pub(in crate::views) fn keeps_room_texts(&mut self, tx: &mut Tx) {
+        for which in Text::ALL {
+            self.keeps_text(which, tx);
+        }
+        let shell = &self.shell;
+        let differs = |id: &str, which: Text, typed: &Typed| {
+            let room = shell.room(id);
+            room.is_some_and(|room| typed.edit.text.trim() != which.of(room.item))
+        };
+        let texts = &mut self.room.settings.texts;
+        texts.retain(|(id, which), typed| differs(id, *which, typed));
     }
 
     /// The keyboard has left the text, or Enter was pressed there.
     fn keeps_text(&mut self, which: Text, tx: &mut Tx) {
-        let typed = &mut self.room.settings.texts[which as usize];
+        let id = self.room.settings.types_for.clone();
+        let Some(typed) = self.room.settings.texts.get_mut(&(id.clone(), which)) else {
+            return;
+        };
         typed.edit.finish_composition();
-        let (id, text) = (typed.of.clone(), typed.edit.text.trim().to_owned());
+        let text = typed.edit.text.trim().to_owned();
         let Some(room) = self.shell.room(&id) else { return };
         if text == which.of(&self.room.settings.will_be(room.item)) {
             return;
@@ -386,10 +413,11 @@ impl Screen {
         self.saves_next_change(tx);
     }
 
-    /// Asks first when the agent has something to do in the room, as that ends then.
+    /// Asks first when the agent may have something to do in the room, as that ends then.
     fn takes_out(&mut self, room: String, agent: String, tx: &mut Tx) {
+        // one that waits for the answer of another one is not told of
         let now = self.shell.room(&room).and_then(|room| room.now);
-        if now.is_some_and(|now| now.agents.iter().any(|one| one.agent == agent)) {
+        if now.is_some_and(|now| !now.agents.is_empty() || !now.silent.is_empty()) {
             self.sure = Some(Sure::TakeOut { room, agent });
         } else {
             self.takes_out_now(room, agent, tx);

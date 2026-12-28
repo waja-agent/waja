@@ -380,6 +380,7 @@ impl Host {
             });
             self.others_changed();
             self.tell_rooms();
+            self.rooms.closed.clear(); // an app that still wants to delete one asks for that anew
         }
     }
 

@@ -284,6 +284,9 @@ pub(super) struct Rooms {
     live: BTreeMap<String, Live>,
     /// Those that are told as closed once no chat of them is open.
     closes: BTreeSet<String>,
+    /// Those that were told as closed: they may be deleted by now. Nothing begins there by itself until the
+    /// user does something there, or something else has changed.
+    pub closed: BTreeSet<String>,
     /// Those whose history is deleted once no chat of them is open.
     pub clears: BTreeSet<String>,
     /// What is to come at its time, each with its room, as it was read last. The next one is first.
@@ -367,6 +370,7 @@ impl Host {
 
     /// Whether this keeper runs the room, as it is saved by now. It does from here on.
     pub(super) fn runs_room(&mut self, id: &str) -> Result<()> {
+        self.rooms.closed.remove(id);
         if self.ends {
             return Err(wrong("The keeper is about to end"));
         }
@@ -512,6 +516,7 @@ impl Host {
 
     fn rooms_changed(&mut self) {
         self.look = Instant::now(); // there may be another time for something
+        self.rooms.closed.clear(); // what was to be deleted is, or stays
         let rooms: Vec<String> = self.rooms.live.keys().cloned().collect();
         for room in rooms {
             match self.read_room(&room) {
@@ -898,6 +903,7 @@ impl Host {
                 continue;
             }
             self.rooms.live.remove(&room);
+            self.rooms.closed.insert(room.clone());
             self.say(&FromKeeper::RoomClosed { room });
         }
         let now = self.rooms_now();
@@ -1177,7 +1183,8 @@ impl Host {
         }
     }
 
-    /// A turn came to a ceiling: nobody else in its room goes on without the user.
+    /// A turn came to a ceiling: nobody else in its room goes on without the user. What they have set a time for
+    /// still comes, with a ceiling of its own.
     pub(super) fn rest_room(&mut self, room: &str, why: Ceiling) {
         self.stop_room(room);
         let why = match why {

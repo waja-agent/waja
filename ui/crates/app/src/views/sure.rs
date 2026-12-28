@@ -563,7 +563,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .collect();
             goes.push(lang.text("คำสั่งที่ค้างในเทอร์มินัลของห้องนี้จะหยุด").into());
             let says = "ข้อความในห้องและบทสนทนาของเอเจนต์ถูกลบถาวร กู้คืนไม่ได้";
-            let stays = "ห้อง ค่าที่ตั้งไว้ สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่";
+            let stays = "ห้อง ค่าที่ตั้งไว้ ความจำ งานตามเวลา สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่";
             (
                 lang.clears_room(&parts::honest(name)),
                 [Some(lang.text(says)), Some(lang.text(stays))],
@@ -574,7 +574,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         Sure::TakeOut { agent, .. } => (
             format!("{}?", lang.takes_out(&s.agent_called(agent))),
             [
-                Some(lang.text("งานที่เอเจนต์นี้ทำอยู่ในห้องจะหยุด")),
+                Some(lang.text("งานที่เอเจนต์นี้ทำหรือรอคำตอบอยู่ในห้องจะหยุด")),
                 Some(lang.text("เธรดของเอเจนต์นี้ในห้องหยุดด้วย")),
             ],
             Kind::Danger,

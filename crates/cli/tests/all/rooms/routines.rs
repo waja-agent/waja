@@ -198,3 +198,36 @@ fn rooms_on_a_pipe_have_their_messages_too() {
     app.until_quiet();
     assert!(!stage.home.machine.home().join("keeper.json").exists());
 }
+
+/// The app closes a room before it deletes it. Until it says how that went, no time may open a chat there.
+#[test]
+fn no_message_comes_to_a_room_that_was_closed_to_be_deleted() {
+    let stage = stage(&TWO);
+    let (reply, go) = in_two("ค้าง", "ไว้");
+    stage.says("ann", vec![reply]);
+    let mut app = stage.app_with(json!({}));
+    app.say("ทำงาน", &["ann"]);
+    app.until_works("ann");
+    stage.comes("every 30m", "สรุปยอด", &["ben"], 0);
+    app.looks();
+    let room = app.room.clone();
+    app.link.say(&ToKeeper::RoomClose { room });
+    app.until("closed", |app| {
+        let closed = |line: &FromKeeper| matches!(line, FromKeeper::RoomClosed { .. });
+        app.heard.iter().any(closed)
+    });
+    drop(go);
+    // whatever else happens makes the keeper look again
+    let other = "nowhere".to_string();
+    app.link.say(&ToKeeper::RoomStop { room: other });
+    app.listen(Duration::from_millis(500));
+    assert!(
+        app.by_itself().is_empty() && stage.asked("ben") == 0,
+        "{:?}",
+        app.by_itself()
+    );
+    // it was not deleted after all
+    app.looks();
+    app.until("the message", |app| app.by_itself().len() == 1);
+    app.until_quiet();
+}

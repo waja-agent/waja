@@ -508,6 +508,9 @@ const CHANGES: &[&str] = &[
     "waja keeper",
     "waja querys",
     "waja query agents && waja agent save",
+    "waja query room r1",
+    "waja query 'room' r1 | tail -5",
+    "waja query $what r1",
     "waja query agents | xargs waja agent delete",
     "echo $(waja agent save)",
     "echo `waja agent save`",
@@ -548,6 +551,7 @@ const CHANGES: &[&str] = &[
 /// What names Waja and changes nothing of it.
 const READS: &[&str] = &[
     "waja query agents",
+    "waja query rooms",
     "waja query schedules",
     "waja query chats | head -5",
     "/usr/local/bin/waja query agents",

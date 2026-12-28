@@ -702,8 +702,11 @@ impl Screen {
 
     /// Takes in what happened, also what the user does in the window.
     pub fn on(&mut self, event: Event, tx: &mut Tx) {
-        if matches!(event, Event::User(Action::AskQuit)) && self.asks_to_throw_away(tx) {
-            return;
+        if matches!(event, Event::User(Action::AskQuit)) {
+            if self.asks_to_throw_away(tx) {
+                return;
+            }
+            self.keeps_room_texts(tx); // the app waits for a change that is on its way
         }
         match &event {
             Event::User(Action::Stop { slot })

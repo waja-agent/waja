@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 use serde_json::{Value, json};
 use waja_app::chat::{Chat, From, Item, Sent, Slot, Work};
-use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, RoomNews, RoomsIn, Secret, Tie, Tied};
+use waja_app::port::{
+    AgentOrder, Call, Incoming, Link, Open, Port, RoomEdit, RoomNews, RoomsIn, ScheduleOrder, Secret, Tie, Tied,
+};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
 use waja_app::views::window::{self, Host};
 use waja_app::{Screen, words};
@@ -1337,12 +1339,8 @@ fn a_keeper_starts_without_a_chat_and_without_an_app() {
     assert_eq!(machine.pid(), Some(pid));
 }
 
-/// A build without a key: a room works as long as the app is there, and what was asked for then stands still
-/// on its board.
-#[test]
-fn a_room_of_an_app_without_a_keeper_works_and_ends_with_it() {
-    let kept = Kept::new();
-    let machine = &kept.0;
+/// A room of two agents that may change files, the second of which is its lead: its id and theirs.
+fn a_room(machine: &Machine) -> (String, [String; 2]) {
     let agents = ["Ann", "Ben"].map(|name| {
         let settings = json!({"v": 1, "name": name, "files": "edit"});
         let save = AgentSave {
@@ -1367,7 +1365,16 @@ fn a_room_of_an_app_without_a_keeper_works_and_ends_with_it() {
     let Ok(Query::Room(room)) = room else {
         panic!("the room: {room:?}")
     };
-    let room = room.item.id;
+    (room.item.id, agents)
+}
+
+/// A build without a key: a room works as long as the app is there, and what was asked for then stands still
+/// on its board.
+#[test]
+fn a_room_of_an_app_without_a_keeper_works_and_ends_with_it() {
+    let kept = Kept::new();
+    let machine = &kept.0;
+    let (room, agents) = a_room(machine);
     let keeper = Keeper::without(machine.waja.clone(), Default::default());
     let (tells, news) = mpsc::channel();
     let tells = Mutex::new(tells);
@@ -1407,4 +1414,46 @@ fn a_room_of_an_app_without_a_keeper_works_and_ends_with_it() {
         let room = Call::DeleteRoom { id: room.clone() };
         machine.run(room).is_ok()
     });
+}
+
+/// What the app writes is what `waja` reads, and the answer is the room as it is then.
+#[test]
+fn the_user_changes_the_memory_and_the_times_of_a_room() {
+    let kept = Kept::new();
+    let machine = &kept.0;
+    let (id, [ann, _]) = a_room(machine);
+    let edit = |what| -> Result<_, String> {
+        let answer = machine.run(Call::EditRoom { id: id.clone(), what })?;
+        match decode_query(&answer) {
+            Ok(Query::Room(room)) => Ok(room),
+            other => panic!("{other:?}"),
+        }
+    };
+    let room = edit(RoomEdit::Remember("หน่วยเป็น \"พันบาท\"".into())).unwrap();
+    let [note] = &room.notes[..] else {
+        panic!("{:?}", room.notes)
+    };
+    assert_eq!((note.value.as_str(), note.waiting), ("หน่วยเป็น \"พันบาท\"", false));
+    let mut other = note.clone();
+    other.value = "หน่วยเป็นบาท".into();
+    let why = edit(RoomEdit::Forget(other)).unwrap_err();
+    assert!(why.starts_with("The note was changed since it was read"), "{why}");
+    let room = edit(RoomEdit::Forget(note.clone())).unwrap();
+    assert!(room.notes.is_empty());
+
+    let (when, text) = ("daily 09:30".to_string(), "สรุปยอด\nเมื่อวาน".to_string());
+    let order = ScheduleOrder::Add {
+        when: when.clone(),
+        text: text.clone(),
+    };
+    let to = vec![ann];
+    let room = edit(RoomEdit::Schedule { order, to: to.clone() }).unwrap();
+    let [routine] = &room.routines[..] else {
+        panic!("{:?}", room.routines)
+    };
+    assert_eq!((&routine.when, &routine.text, &routine.to), (&when, &text, &to));
+    assert!(routine.on.as_ref().is_some_and(|on| on.ends_with("09:30")));
+    let order = ScheduleOrder::Remove { when, text };
+    let room = edit(RoomEdit::Schedule { order, to }).unwrap();
+    assert!(room.routines.is_empty());
 }

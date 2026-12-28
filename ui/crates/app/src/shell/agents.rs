@@ -391,12 +391,15 @@ impl Shell {
             self.schedules_end(|plan| plan.agent.as_ref() == Some(&id), way);
         }
         self.ask(Question::Agents, way);
+        let deletes = matches!(what, AgentOrder::Delete);
         if deleted {
             self.ask(Question::Chats, way);
-            self.rooms_changed(way); // it is in none any more
         } else if self.lasting.loaded == id {
             self.lasting.unseen.extend(worked.then_some(what));
             self.ask(Question::Agent, way); // what was read of it may be old now
+        }
+        if deletes {
+            self.rooms_changed(way); // it is in none any more, or those that were closed for it stay
         }
     }
 

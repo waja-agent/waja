@@ -289,7 +289,9 @@ fn all_that_was_said_is_deleted_and_the_room_goes_on() {
     assert!(app.refused().is_empty(), "{:?}", app.refused());
     let RoomDetail { item, lines, .. } = stage.detail();
     assert!(lines.is_empty() && item.threads.is_empty());
-    assert_eq!((item.last, std::fs::read(stage.board_file()).unwrap()), (last, vec![]));
+    let left = std::fs::read_to_string(stage.board_file()).unwrap();
+    assert_eq!((item.last, left.lines().count()), (last, 1), "the count alone stays");
+    assert!(!left.contains("เริ่ม") && !left.contains("7741"), "{left}");
     assert!(!stage.has_chat(&member) && !stage.has_chat(&thread));
     assert_eq!(stage.read("work.txt"), "งาน");
     app.say("รหัสคืออะไร", &["ann"]);
@@ -375,7 +377,7 @@ fn a_delete_is_done_although_the_app_goes() {
 
 /// The word in the file is all that was written before the computer went off.
 #[test]
-fn a_delete_that_was_cut_off_goes_on_with_the_next_message() {
+fn a_delete_that_was_cut_off_goes_on_as_soon_as_rooms_are_run() {
     let stage = stage(&THREE);
     let mut app = stage.app();
     app.say("เริ่ม", &["ann"]);
@@ -390,9 +392,20 @@ fn a_delete_that_was_cut_off_goes_on_with_the_next_message() {
     (kept["cleared"], kept["since"]) = (2.into(), 2.into());
     std::fs::write(&file, kept.to_string()).unwrap();
     assert!(stage.board().is_empty(), "nobody sees it any more");
+    // it goes with whatever happens in any room
+    let folder = stage.home.machine.root();
+    let form = json!({"name": "อีกห้อง", "folder": folder, "agents": ["ben"], "lead": "ben"}).to_string();
+    let Ok(Query::Room(other)) = stage.command(&["room", "save"], &form) else {
+        panic!()
+    };
     let mut app = stage.app();
-    app.say("ใหม่", &["ann"]);
-    assert_eq!(app.until_lines(2)[1].seq, 4);
+    app.room = other.item.id;
+    app.say("ใหม่", &["ben"]);
+    app.until_lines(2);
     assert!(!stage.has_chat(&member));
+    app.until_quiet();
+    app.room = stage.room.clone();
+    app.say("ใหม่", &["ann"]);
+    assert_eq!(app.until_lines(4)[3].seq, 4);
     assert!(!std::fs::read_to_string(stage.board_file()).unwrap().contains("เริ่ม"));
 }

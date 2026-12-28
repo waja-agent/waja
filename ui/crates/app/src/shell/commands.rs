@@ -664,7 +664,7 @@ impl Shell {
             (Question::Apps, Query::Apps(apps)) => self.learn_apps(apps),
             (Question::Library, Query::Library(items)) => self.learn_library(items, way),
             (Question::Skill, Query::Skill(skill)) => self.learn_skill(*skill),
-            (Question::Rooms, Query::Rooms(rooms)) => self.learn_rooms(rooms),
+            (Question::Rooms, Query::Rooms(rooms)) => self.learn_rooms(rooms, way),
             (Question::Quota, Query::Quota(plans)) => self.learn_quota(plans),
             (Question::Rules, Query::Permissions(files)) => self.rules = Some(files),
             (Question::Models, Query::Models(models, windows)) => {

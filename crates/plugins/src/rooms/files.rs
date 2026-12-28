@@ -388,14 +388,40 @@ fn with_helpers(app: &App, chats: impl IntoIterator<Item = String>) -> Vec<(Stri
     all
 }
 
-/// Takes the lines out of a board that the user has deleted.
+/// Takes the lines out of a board that the user has deleted. When none is left, one without their words stays
+/// for the count: Waja 0.2.7 knows no other place for it, and what is said there would be hidden here later.
 fn empty(app: &App, room: &Room) -> Result<()> {
     let file = board_file(app, &room.id)?;
     let text = stored(&file)?;
-    match deleted(&text, room.cleared) {
-        0 => Ok(()),
-        gone => write_atomic(&file, &text.as_bytes()[gone..]),
+    let stays = &text[deleted(&text, room.cleared)..];
+    if !stays.is_empty() {
+        return match stays.len() == text.len() {
+            true => Ok(()),
+            false => write_atomic(&file, stays.as_bytes()),
+        };
     }
+    let mut lines = text
+        .lines()
+        .map(|line| BoardLine::read(&serde_json::from_str(line).unwrap_or_default()));
+    let counts = |line: BoardLine| line.seq == room.cleared && line.from.is_none() && line.kind == LineKind::Inform;
+    if lines.next().is_some_and(|line| line.is_ok_and(counts)) && lines.next().is_none() {
+        return Ok(());
+    }
+    let line = BoardLine {
+        seq: room.cleared,
+        at: app.now(),
+        from: None,
+        to: vec![],
+        kind: LineKind::Inform, // no user says this, and nobody answers it
+        text: "The history was deleted".into(),
+        about: None,
+        thread: None,
+        title: None,
+        end: None,
+        on: None,
+        routine: false,
+    };
+    write_atomic(&file, format!("{}\n", stored_line(&line)).as_bytes())
 }
 
 /// Deletes chats that nothing leads to any more. Tells what stays, and why.
@@ -492,14 +518,18 @@ impl Board {
             on: None,
             ..line
         };
-        let mut kept = json!({"v": 1});
-        for (name, value) in line.value().as_object().into_iter().flatten() {
-            kept[name] = value.clone();
-        }
-        append_line(&self.file, &kept.to_string())?;
+        append_line(&self.file, &stored_line(&line))?;
         self.last = line.seq;
         Ok(line)
     }
+}
+
+fn stored_line(line: &BoardLine) -> String {
+    let mut kept = json!({"v": 1});
+    for (name, value) in line.value().as_object().into_iter().flatten() {
+        kept[name] = value.clone();
+    }
+    kept.to_string()
 }
 
 /// As much of a text as a line of the board holds.

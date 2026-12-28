@@ -412,6 +412,22 @@ fn a_room_at_rest_can_go_on() {
     assert!(!d.shell.room(ROOM).unwrap().rests(), "everybody has answered");
 }
 
+/// Its rooms were closed for that, and nothing comes at its time in one that is.
+#[test]
+fn whoever_runs_the_rooms_hears_of_an_agent_that_was_not_deleted() {
+    let mut d = opened(three(), &[]);
+    let what = waja_app::port::AgentOrder::Delete;
+    let id = "ben".to_string();
+    d.act(Action::OrderAgent { id, what });
+    let effects = d.news(RoomNews::Closed { room: ROOM.into() });
+    let effects = d.answer(call(&effects, "agent Delete ben"), Err("The disk is full"));
+    assert!(
+        brief(&effects).iter().any(|what| what == "rooms changed"),
+        "{:?}",
+        brief(&effects)
+    );
+}
+
 #[test]
 fn a_room_is_closed_before_it_is_deleted() {
     let mut d = two();
@@ -1810,11 +1826,23 @@ fn a_member_at_work_is_taken_out_after_a_question() {
     w.button("นำ เบน ออกจากห้อง");
     assert!(w.saves().is_none());
     assert!(w.has("alertdialog", "นำ เบน ออกจากห้อง?"), "{:?}", w.texts());
-    assert!(w.says_it("งานที่เอเจนต์นี้ทำอยู่ในห้องจะหยุด"));
+    assert!(w.says_it("งานที่เอเจนต์นี้ทำหรือรอคำตอบอยู่ในห้องจะหยุด"));
     w.wait(1.0);
     w.button("นำออก");
     let (_, save) = w.saves().unwrap();
     assert_eq!(save.agents, ["ann", "t1"]);
+}
+
+/// The app is not told who waits for the answer of whom.
+#[test]
+fn a_member_that_may_wait_for_another_is_taken_out_after_a_question() {
+    let mut w = seen(&three(), &[]);
+    w.rooms(RoomNews::Now(vec![now(vec![works("ben")])]));
+    w.button(MEMBERS);
+    w.did();
+    w.button("นำ แอน ออกจากห้อง");
+    assert!(w.saves().is_none());
+    assert!(w.has("alertdialog", "นำ แอน ออกจากห้อง?"), "{:?}", w.texts());
 }
 
 /// The answer to the first change comes after the second one was made.
@@ -1880,6 +1908,80 @@ fn a_name_that_is_not_kept_stays_in_the_field_with_why() {
     assert!(tree.contains("ยอดขาย"), "what was typed is still there");
     w.key(Key::Enter);
     assert_eq!(w.saves().unwrap().1.name, "ยอดขาย", "it can be tried again");
+}
+
+/// Nobody types eight kilobytes twice.
+#[test]
+fn what_cannot_be_kept_is_still_there_when_the_settings_are_opened_again() {
+    const TOLD: &str = "คำสั่งของห้อง";
+    const WHY: &str = "คำสั่งของห้องยาวเกิน 8 KB";
+    let long = "ก".repeat(2731);
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.fills(TOLD, &long);
+    w.button("ปิดแผง");
+    assert!(w.saves().is_none() && w.says_it(WHY), "{:?}", w.texts());
+    w.button(SETTINGS);
+    assert_eq!(w.typed_in(TOLD), long);
+    assert!(w.says_it(WHY));
+    // the text of another room does not take its place
+    w.rooms(RoomNews::In(RoomsIn::App));
+    let effects = w.did();
+    let both = [three(), room("r2", &["ann"])];
+    w.answer(call(&effects, "query rooms"), Ok(&rooms(&both)));
+    w.act(Action::OpenRoom { room: "r2".into() });
+    w.settle();
+    w.button(SETTINGS);
+    assert_eq!(w.typed_in(TOLD), "");
+    w.fills(TOLD, "ตอบสั้น");
+    w.act(Action::OpenRoom { room: ROOM.into() });
+    w.settle();
+    w.button(SETTINGS);
+    assert_eq!(w.typed_in(TOLD), long);
+}
+
+#[test]
+fn what_is_typed_in_the_settings_is_kept_when_the_app_is_quit() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.fills("คำอธิบายห้อง", "ปิดยอด");
+    w.act(Action::AskQuit);
+    assert_eq!(w.saves().unwrap().1.rules.title.as_deref(), Some("ปิดยอด"));
+}
+
+/// It would bring the old settings back, and the next change would be made to those.
+#[test]
+fn an_answer_from_before_a_change_is_not_taken() {
+    let mut d = opened(three(), &[]);
+    let effects = d.act(Action::LoadRoom { room: ROOM.into() });
+    let before = call(&effects, "query room r1");
+    let mut new = three();
+    new.name = "ยอดขาย".into();
+    let effects = d.act(Action::SaveRoom {
+        id: Some(ROOM.into()),
+        save: RoomSave {
+            name: new.name.clone(),
+            folder: FOLDER.into(),
+            agents: new.agents.clone(),
+            lead: "ann".into(),
+            rules: RoomChange::default(),
+        },
+    });
+    let saves = effects.iter().find_map(|effect| match effect {
+        Effect::Call {
+            call,
+            what: waja_app::port::Call::SaveRoom { .. },
+            ..
+        } => Some(*call),
+        _ => None,
+    });
+    let effects = d.answer(saves.unwrap(), Ok(&told(&new, &[], false)));
+    d.answer(before, Ok(&told(&three(), &[], false)));
+    assert_eq!(d.shell.room(ROOM).unwrap().item.name, "ยอดขาย");
+    d.answer(call(&effects, "query room r1"), Ok(&told(&new, &[], false)));
+    assert_eq!(d.shell.room(ROOM).unwrap().item.name, "ยอดขาย");
 }
 
 /// Changes nothing but this.
@@ -2057,7 +2159,8 @@ fn the_user_says_what_comes_of_an_agent_that_has_not_answered() {
     w.rooms(RoomNews::Now(vec![waits]));
     w.ordered();
     assert!(w.says_it("เบน ไม่ได้ตอบ"), "{:?}", w.texts());
-    assert!(!w.has_button("ทำต่อ") && !w.has_button("หยุดห้อง"));
+    assert!(!w.has_button("ทำต่อ"));
+    assert!(w.has_button("หยุดห้อง"), "it need not be answered first");
     w.button(words::AGAIN);
     assert_eq!(w.ordered(), ["ask ben again in r1"]);
     w.button("ไปต่อโดยไม่รอ");
@@ -2156,7 +2259,7 @@ fn what_was_said_is_deleted_only_after_a_question() {
     assert!(w.has("alertdialog", "ลบประวัติของห้อง ห้อง r1?"));
     for says in [
         "ข้อความในห้องและบทสนทนาของเอเจนต์ถูกลบถาวร กู้คืนไม่ได้",
-        "ห้อง ค่าที่ตั้งไว้ สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่",
+        "ห้อง ค่าที่ตั้งไว้ ความจำ งานตามเวลา สมาชิก และไฟล์ในโฟลเดอร์งานยังอยู่",
         "เธรดของห้อง 1 เธรดถูกลบด้วย",
         "คำสั่งที่ค้างในเทอร์มินัลของห้องนี้จะหยุด",
     ] {

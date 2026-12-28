@@ -615,7 +615,9 @@ fn field(s: &Screen, look: &Look, room: &RoomView, high: f32, wide: f32) -> El {
         Some(active) => area.active_descendant(active),
         None => area,
     };
-    let send = if works && empty {
+    // one that did not answer keeps the room waiting too
+    let goes_on = works || room.now.is_some_and(|now| !now.silent.is_empty());
+    let send = if goes_on && empty {
         let id = room.item.id.clone();
         parts::plate(on, true, lang.text("หยุดห้อง"), &icons::STOP)
             .key("stop-room")

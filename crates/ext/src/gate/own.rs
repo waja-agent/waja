@@ -18,10 +18,13 @@ use super::{AHEAD, PAIR, QUOTES, Word, commands, known_read, regex, shell, split
 use crate::{library, tools};
 
 /// Whether a command of Waja only reads, by the words behind its name. All others count as a change, as
-/// `waja resume <id> schedule` sets work for another chat too.
+/// `waja resume <id> schedule` sets work for another chat too. What was said in a room and what waits for the
+/// user in its memory is for its agents alone, which have a tool for it.
 pub(super) fn reads<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
     match words.next() {
-        Some("query") => true,
+        Some("query") => words
+            .next()
+            .is_none_or(|what| what != "room" && what.bytes().all(|c| c.is_ascii_alphabetic())),
         Some("keeper") => words.next() == Some("status"),
         _ => false,
     }

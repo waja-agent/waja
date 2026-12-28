@@ -118,6 +118,8 @@ impl<'a> Notebook<'a> {
         if self.of == Of::Agent {
             files::memory_file(self.app, self.id)?; // it may have been deleted since
             files::private_folder(self.app, self.id)?; // one of Waja may have none yet
+        } else if !self.path.parent().is_some_and(Path::is_dir) {
+            return Err(Error::Lookup("The room is gone".into())); // and does not come back with a note
         }
         files::write_private(&self.path, text.as_bytes())
     }

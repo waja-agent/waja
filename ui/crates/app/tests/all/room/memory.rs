@@ -154,6 +154,43 @@ fn whoever_runs_the_rooms_hears_of_a_time_and_not_of_a_note() {
     assert!(d.shell.take_room_refusal(true).is_none(), "it is told once");
 }
 
+/// Nobody else looks at the clock. The same is told again when that program has ended, which must not begin it
+/// again and again.
+#[test]
+fn a_program_of_the_app_looks_at_the_clock_from_the_start_and_once() {
+    let begins = |d: &mut Drive, rooms: &[RoomItem]| {
+        let effects = d.news(RoomNews::In(RoomsIn::App));
+        let effects = d.answer(call(&effects, "query rooms"), Ok(&super::rooms(rooms)));
+        orders(&effects).len()
+    };
+    let mut d = Drive::new();
+    d.on(waja_app::shell::Event::Started);
+    assert_eq!(begins(&mut d, &[three()]), 1);
+    assert_eq!(begins(&mut d, &[three()]), 0, "it has ended");
+    d.news(RoomNews::In(RoomsIn::Keeper));
+    assert_eq!(begins(&mut d, &[three()]), 1, "the keeper is gone");
+    let mut d = Drive::new();
+    d.on(waja_app::shell::Event::Started);
+    assert_eq!(begins(&mut d, &[]), 0, "there is no room");
+}
+
+/// The answer to a change may be older than something else that has happened.
+#[test]
+fn a_room_that_has_changed_meanwhile_is_read_again() {
+    let all = with(vec![note("k", "x", false)], vec![]);
+    let mut d = opened(remembers(), &[line(1, "", &["ann"], "x")]);
+    let what = RoomEdit::Remember("x".into());
+    let (number, _) = edits(&d.act(Action::EditRoom {
+        room: ROOM.into(),
+        what,
+    }));
+    d.news(RoomNews::Changed { room: ROOM.into() });
+    let effects = d.answer(number, Ok(&told(&all)));
+    assert!(d.shell.room(ROOM).unwrap().notes.is_empty());
+    d.answer(call(&effects, "query room r1"), Ok(&told(&all)));
+    assert_eq!(d.shell.room(ROOM).unwrap().notes.len(), 1);
+}
+
 // ---- the pages ----
 
 #[test]
@@ -174,7 +211,7 @@ fn a_note_of_an_agent_waits_until_the_user_keeps_it() {
     w.button(SETTINGS);
     w.button("ความจำ");
     assert!(w.has("heading", "รอคุณยืนยัน") && w.says_it("returns"), "{:?}", w.texts());
-    w.did();
+    reads_again(&mut w, &all);
     w.button("จำไว้ · ยอดสุทธิหักรายการคืน");
     let (number, what) = edits(&w.did());
     assert_eq!(what, RoomEdit::Keep(all.notes[0].clone()));
@@ -238,6 +275,10 @@ fn what_the_user_writes_stays_until_it_is_kept() {
     assert!(w.has_button("ลืม · สาขาบางนาปิดวันที่ 28") && !w.says_it("The disk is full"));
     w.button("เพิ่มข้อนี้");
     assert!(w.did().is_empty(), "the field is empty again");
+    // on the way to a longer one the same words are typed
+    w.fills(FIELD, "สาขาบางนาปิดวันที่ 28");
+    w.rooms(RoomNews::Now(vec![]));
+    assert_eq!(w.typed_in(FIELD), "สาขาบางนาปิดวันที่ 28");
 }
 
 #[test]

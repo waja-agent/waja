@@ -22,8 +22,9 @@ const WRITES: &str = "room-note";
 /// What the user is writing for the room to remember.
 #[derive(Default)]
 pub(super) struct Memo {
-    of: String,
     typed: TextEdit,
+    /// What is on its way into the memory.
+    sent: Option<String>,
 }
 
 impl Screen {
@@ -39,15 +40,8 @@ impl Screen {
     }
 
     fn memo(&mut self) -> Option<&mut TextEdit> {
-        let room = self.shell.open_room()?;
-        let memo = &mut self.room.settings.memo;
-        if memo.of != room {
-            *memo = Memo {
-                of: room.to_owned(),
-                typed: TextEdit::default(),
-            };
-        }
-        Some(&mut memo.typed)
+        let room = self.shell.open_room()?.to_owned();
+        Some(&mut self.room.settings.memos.entry(room).or_default().typed)
     }
 
     fn writes_note(&mut self, tx: &mut Tx) {
@@ -55,8 +49,11 @@ impl Screen {
         memo.finish_composition();
         let text = memo.text.trim().to_owned();
         if !text.is_empty()
+            && self.shell.edits_room().is_none()
             && let Some(room) = self.shell.open_room().map(str::to_owned)
         {
+            let memo = self.room.settings.memos.entry(room.clone()).or_default();
+            memo.sent = Some(text.clone());
             self.edits_note(room, RoomEdit::Remember(text), tx);
         }
     }
@@ -64,16 +61,22 @@ impl Screen {
     /// Something has happened: what the user wrote is kept by now, or a note was refused.
     pub(super) fn notes_go_on(&mut self, refused: Option<RoomRefusal>, tx: &mut Tx) {
         if let Some(RoomRefusal { room, why, .. }) = refused {
+            if let Some(memo) = self.room.settings.memos.get_mut(&room) {
+                memo.sent = None;
+            }
             let why = if why.starts_with(IS_ANOTHER) { CHANGED } else { &why };
             return self.not_kept(room, Place::Notes, why, tx);
         }
-        // the field is empty again once its words are among the notes
-        let memo = &self.room.settings.memo;
-        let typed = memo.typed.text.trim();
-        let kept = |note: &AgentNote| !note.waiting && note.value == typed;
-        let room = self.shell.room(&memo.of);
-        if !typed.is_empty() && room.is_some_and(|room| room.notes.iter().any(kept)) {
-            self.room.settings.memo.typed = TextEdit::default();
+        // the field is empty again once its words are among the notes, unless they are others by now
+        for (id, memo) in &mut self.room.settings.memos {
+            let kept = |note: &AgentNote| !note.waiting && Some(&note.value) == memo.sent.as_ref();
+            let room = self.shell.room(id);
+            if !room.is_some_and(|room| room.notes.iter().any(kept)) {
+                continue;
+            }
+            if memo.sent.take().is_some_and(|sent| memo.typed.text.trim() == sent) {
+                memo.typed = TextEdit::default();
+            }
             let says = self.shell.settings().language.text("จำไว้แล้ว");
             tx.announce(says, LiveRegion::Polite);
         }
@@ -195,9 +198,8 @@ pub(super) fn page(s: &Screen, on: &Ground, room: &RoomView, will_be: &RoomItem)
         let says = "ปิดอยู่ เอเจนต์ไม่อ่านและไม่จดความจำของห้อง ข้อที่มีอยู่ไม่หาย";
         lines(lang.text(says), on.wait).px(AROUND)
     });
-    let memo = &s.room.settings.memo;
     let empty = TextEdit::default();
-    let typed = if memo.of == id { &memo.typed } else { &empty };
+    let typed = s.room.settings.memos.get(id).map_or(&empty, |memo| &memo.typed);
     let name = lang.text("เพิ่มสิ่งที่ให้จำ");
     let input = TextInput::new(typed)
         .label(name)

@@ -947,7 +947,16 @@ fn what_was_said_is_deleted_and_nothing_else() {
     } = m.detail(&[]);
     assert!(lines.is_empty() && !earlier && item.threads.is_empty() && !item.rests);
     assert_eq!((item.last, item.since, item.rules), (2, 2, rules));
-    assert_eq!(fs::read(m.board()).unwrap(), b"");
+    // Waja 0.2.7 counts from the last line that it finds
+    let left = fs::read_to_string(m.board()).unwrap();
+    let line: Value = serde_json::from_str(left.trim_end()).unwrap();
+    assert_eq!(
+        (left.lines().count(), &line["seq"], &line["kind"]),
+        (1, &json!(2), &json!("inform"))
+    );
+    assert!(!left.contains("หนึ่ง") && !left.contains("researcher"), "{left}");
+    assert_eq!(files::finish(&m.app, &m.kept_room()), Vec::<String>::new());
+    assert_eq!(fs::read_to_string(m.board()).unwrap(), left);
     assert_eq!(m.board().metadata().unwrap().permissions().mode() & 0o777, 0o600);
     for gone in [&member, &thread, &helper, &helps_it] {
         assert!(!m.has_chat(gone));
@@ -1066,6 +1075,19 @@ impl Machine {
 
 fn note(key: &str, value: &str, waiting: bool) -> (String, String, bool) {
     (key.into(), value.into(), waiting)
+}
+
+/// Somebody may have it open while the user deletes the room.
+#[test]
+fn a_note_does_not_bring_a_deleted_room_back() {
+    let m = with_a_room(&["researcher"]);
+    let room = m.kept_room();
+    let notes = files::notes(&m.app, &room).unwrap();
+    let folder = m.board().parent().unwrap().to_path_buf();
+    m.answer(&["room", "delete", &m.room], None);
+    let why = notes.propose("units", "หน่วยเป็นพันบาท").unwrap_err();
+    assert_eq!(why.to_string(), "The room is gone");
+    assert!(!folder.exists());
 }
 
 #[test]

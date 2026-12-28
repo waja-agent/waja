@@ -35,6 +35,10 @@ impl Host {
         if self.rooms.lock.is_none() {
             let lock = FileLock::try_exclusive(&files::root(&self.app).join(".lock"))?;
             self.rooms.lock = Some(lock.ok_or_else(|| wrong("Another Waja runs the rooms"))?);
+            // what the user has deleted goes now, where that was cut off
+            for room in files::all(&self.app).into_iter().filter_map(|(_, room)| room.ok()) {
+                files::finish(&self.app, &room);
+            }
         }
         Ok(())
     }
@@ -46,7 +50,8 @@ impl Host {
         let due = self.rooms.routines.iter().filter(|(_, routine)| routine.next <= time);
         let due: Vec<(String, RoomRoutine)> = due.cloned().collect();
         for (room, routine) in due {
-            if self.rooms.is_closing(&room) || self.works_in(&room) || self.lock_rooms().is_err() {
+            let is_closed = self.rooms.is_closing(&room) || self.rooms.closed.contains(&room);
+            if is_closed || self.works_in(&room) || self.lock_rooms().is_err() {
                 continue;
             }
             self.rooms
