@@ -171,6 +171,9 @@ impl Screen {
     }
 
     pub(super) fn insert(&mut self, prompt: &str, tx: &mut Tx) {
+        if self.shell.page() == crate::shell::Page::Room {
+            return self.adds_in_room(prompt, tx);
+        }
         let lang = self.shell.settings().language;
         self.studio.page = None;
         let slot = self.shell.shown();

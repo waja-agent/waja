@@ -105,6 +105,7 @@
 {"step":{"id":10,"state":"ok","took":0.01,"output":"Updated notes.txt","diff":"--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-ok\n+done\n","turn":"0123456789abcdef01234567"}}
 {"done":{}}
 {"browser":{"id":1,"action":"read","target":0,"text":""}}
+{"browser":{"id":2,"action":"open","target":0,"text":"https://example.org/","request":"เปิด https://example.org/ ให้ดูหน่อย"}}
 {"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}
 {"chosen":{"id":4}}
 {"choice":{"id":5,"question":"Which file?","multiple":false,"options":[{"label":"Markdown","description":"","recommended":true},{"label":"PDF","description":"To print","recommended":false}],"more":[{"question":"What goes in?","multiple":true,"options":[{"label":"Chart","description":"","recommended":false},{"label":"Table","description":"","recommended":false}]}]}}

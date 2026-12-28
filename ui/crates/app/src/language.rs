@@ -483,6 +483,9 @@ impl Language {
             "ทำพร้อมกัน" => "Agents at once",
             "ส่งต่องานต่อคำขอ" => "Handoffs per request",
             "ถึง" => "To",
+            "ทุกตัว" => "Every agent",
+            "เฉพาะตัวหลัก" => "Only the lead",
+            "ไม่ให้ใช้" => "Nobody",
             "เก็บความจำ" => "Keep memories",
             "เอเจนต์จดเรื่องที่ควรรู้ในครั้งต่อไป และคุณเลือกว่าจะเก็บข้อไหน" => {
                 "The agents note what the next conversation should know, and you choose what is kept"

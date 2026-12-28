@@ -797,7 +797,7 @@ fn visible_browser_round_trip_ignores_an_unrelated_reply() {
         }
         wire.until("click by ID and label", |sent| {
             sent.iter()
-                .any(|m| matches!(m,FromWaja::Browser{id:2,action,target:3,text} if action=="click" && text=="ดูผล"))
+                .any(|m| matches!(m,FromWaja::Browser{id:2,action,target:3,text,..} if action=="click" && text=="ดูผล"))
         })
         .await;
         wire.say(&ToWaja::BrowserResult {

@@ -39,19 +39,39 @@ const RIGHT_MIN: f32 = 360.;
 #[derive(Default)]
 pub(super) struct Panes {
     folded: Option<Tab>,
+    /// The browser of the room lies below its settings.
+    below: bool,
     left: Option<f32>,
     right: Option<f32>,
     start: Option<f32>,
     pub full: bool,
     request: Option<preview::Request>,
-    owner: Option<crate::chat::Slot>,
+    owner: Option<Owner>,
+    /// The agent of the room that has used the page last. Until its turn ends no other one does.
+    held: Option<crate::chat::Slot>,
+    /// The page was opened for somebody else than whoever has it now: the user may look at it, and no agent.
+    foreign: bool,
     sequence: u64,
     active: Option<(u64, crate::chat::Slot, u64)>,
+}
+
+/// Whose agents may use the page. There is one page in a window.
+#[derive(Clone, PartialEq)]
+enum Owner {
+    Chat(crate::chat::Slot),
+    Room(String),
 }
 
 impl Panes {
     pub(super) fn cancel_request(&mut self) {
         self.request = None;
+    }
+
+    fn belongs_to(&mut self, owner: Option<Owner>) {
+        if self.owner != owner {
+            self.held = None;
+        }
+        self.owner = owner;
     }
 }
 
@@ -61,10 +81,17 @@ impl Screen {
             if let Some(host) = &mut self.host {
                 host.browser_theme(self.studio.dark);
             }
-            self.studio.panes.owner = self.shell.shown();
+            let here = self.owner_here();
+            self.studio.panes.belongs_to(here);
+            self.studio.panes.foreign = false;
             let view = rune::NativeView::new();
             view.set_occupied(true);
             self.studio.web = Some(view);
+        }
+        if tab == Tab::Browser && !self.has_browser_here() {
+            let here = self.owner_here();
+            self.studio.panes.belongs_to(here);
+            self.studio.panes.foreign = true;
         }
         self.studio.panes.folded = None;
         self.studio.panel = Some(tab);
@@ -75,23 +102,50 @@ impl Screen {
     pub(super) fn shows_room_panel(&mut self) {
         let of_chat = self.studio.panel.filter(|tab| matches!(tab, Tab::Files | Tab::Browser));
         let folded = of_chat.or(self.studio.panes.folded);
+        let sees = self.panel_here();
+        let below = sees == Some(Tab::Browser) || (sees == Some(Tab::Room) && self.studio.panes.below);
         self.select_panel(Tab::Room);
         self.studio.panes.folded = folded;
+        self.studio.panes.below = below;
         self.studio.panes.full = false;
     }
 
+    /// The chat or the room that is in the window.
+    fn owner_here(&self) -> Option<Owner> {
+        if in_room(self) {
+            return self.shell.open_room().map(|id| Owner::Room(id.to_owned()));
+        }
+        self.shell.shown().map(Owner::Chat)
+    }
+
+    /// Whether the page is seen where the window is: that of a room is beside that room only, and that of a
+    /// chat beside the chats only.
+    fn has_browser_here(&self) -> bool {
+        match &self.studio.panes.owner {
+            Some(Owner::Room(id)) => in_room(self) && self.shell.open_room() == Some(id),
+            Some(Owner::Chat(_)) | None => !in_room(self),
+        }
+    }
+
     /// The panel that is seen beside the page. It takes turns with an open thread: what was opened last lies
-    /// over the other one. A room has its settings, and a file or the changes of a turn.
+    /// over the other one. A room has its settings, a file or the changes of a turn, and its browser.
     pub(super) fn panel_here(&self) -> Option<Tab> {
         let tab = self.studio.panel?;
         let under = self.beside.under;
         let seen = match self.shell.page() {
             crate::shell::Page::Chat => {
                 let is_seen = tab != Tab::Context || super::context::visible(self);
+                let is_seen = is_seen && (tab != Tab::Browser || self.has_browser_here());
                 in_chat(self) && tab != Tab::Room && is_seen && (under || self.shell.open_thread().is_none())
             }
             crate::shell::Page::Room => {
-                under && (tab == Tab::Room || (tab == Tab::Files && self.studio.open.is_some()))
+                let is_seen = match tab {
+                    Tab::Room => true,
+                    Tab::Files => self.studio.open.is_some(),
+                    Tab::Browser => self.has_browser_here(),
+                    Tab::Context => false,
+                };
+                under && is_seen
             }
             _ => false,
         };
@@ -110,7 +164,11 @@ impl Screen {
         self.beside.under = false;
         if self.studio.panel == Some(Tab::Room) {
             self.studio.panel = None;
-            return; // what a chat has stays as it is
+            // what a chat has stays as it is, and what lay below is there again
+            if std::mem::take(&mut self.studio.panes.below) && in_room(self) && self.has_browser_here() {
+                self.select_panel(Tab::Browser);
+            }
+            return;
         }
         self.cancel_control(None);
         self.studio.panes.full = false;

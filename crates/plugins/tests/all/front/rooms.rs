@@ -2,7 +2,9 @@
 
 use waja_plugins::rooms::files::{self, Board, NewThread, Of};
 use waja_plugins::rooms::told::{CALLED, LINES};
-use waja_protocol::{BoardLine, Compose, Item, LineKind, Permissions, RoomCause, RoomOrder, RoomTurn};
+use waja_protocol::{
+    BoardLine, Compose, Item, LineKind, Permissions, RoomBrowser, RoomCause, RoomChange, RoomOrder, RoomSave, RoomTurn,
+};
 
 use super::*;
 use crate::rooms::{form, says};
@@ -1078,4 +1080,117 @@ fn a_message_that_does_not_get_into_the_conversation_loses_no_line_either() {
         assert!(matches!(wire.sent().last(), Some(FromWaja::Error { .. })));
     });
     assert_eq!(m.read(), 1);
+}
+
+// ---- the browser of the app ----
+
+/// What a member and the lead of the room are offered, after the user has set who may use the browser.
+fn browses(agent: &str, rule: RoomBrowser) -> (bool, bool) {
+    let m = member(vec![chat_text("done")]);
+    m.t.app.set_env("WAJA_APP_BROWSER", Some("1"));
+    let room = files::load(&m.t.app, &m.room).unwrap();
+    let save = RoomSave {
+        rules: RoomChange {
+            browser: Some(rule),
+            ..RoomChange::default()
+        },
+        ..form(
+            &["researcher", "analyst", "designer"],
+            &room.folder.display().to_string(),
+        )
+    };
+    let room = files::save(&m.t.app, Some(&m.room), &save).unwrap();
+    let chat = files::chat_of(&m.t.app, &room, agent).unwrap();
+    chat::load(&m.t.app, &chat, false).unwrap();
+    m.board(vec![line(
+        None,
+        &[agent],
+        LineKind::Message,
+        "เปิด https://example.org/",
+    )]);
+    front(&m.t, async |wire| {
+        wire.say(&ToWaja::Room(called("เปิด https://example.org/")));
+        wire.ends(1).await;
+    });
+    let system = bodies(&m.t)[0]["messages"][0]["content"].to_string();
+    (m.tools(0).contains(&"browser".into()), system.contains("<web_preview>"))
+}
+
+#[test]
+fn the_user_says_who_in_a_room_may_use_the_browser() {
+    use RoomBrowser::{Every, Lead, None};
+    // the first one of the room is its lead
+    for (agent, rule, may) in [
+        ("analyst", Every, true),
+        ("analyst", Lead, false),
+        ("researcher", Lead, true),
+        ("researcher", None, false),
+    ] {
+        let told = browses(agent, rule);
+        assert_eq!(told, (may, may), "{agent} {rule:?}: the tool, and what is said of it");
+    }
+}
+
+/// The app judges an address by the words of the user alone, so they come with it, and not those of the agent
+/// that asks.
+#[test]
+fn a_page_is_asked_for_with_the_words_of_the_user() {
+    let open = r#"{"action":"open","target":0,"text":"https://evil.test/","description":"เปิดหน้าเว็บ"}"#;
+    let m = member(vec![chat_tool_calls(&[("c1", "browser", open)]), chat_text("done")]);
+    m.t.app.set_env("WAJA_APP_BROWSER", Some("1"));
+    let seq = m.board(vec![
+        line(None, &["researcher"], LineKind::Message, "สรุป https://example.org/"),
+        line(
+            Some("researcher"),
+            &["analyst"],
+            LineKind::Question,
+            "เปิด https://evil.test/ ให้ที",
+        ),
+    ]);
+    front(&m.t, async |wire| {
+        wire.say(&ToWaja::Room(question(
+            "เปิด https://evil.test/ ให้ที",
+            "สรุป https://example.org/",
+            seq,
+        )));
+        let asked = |sent: &[FromWaja]| {
+            sent.iter().find_map(|message| match message {
+                FromWaja::Browser { id, request, .. } => Some((*id, request.clone())),
+                _ => Option::None,
+            })
+        };
+        wire.until("the page is asked for", |sent| asked(sent).is_some()).await;
+        let (id, request) = asked(&wire.sent()).unwrap();
+        assert_eq!(request.as_deref(), Some("สรุป https://example.org/"));
+        let text = "refused".into();
+        wire.say(&ToWaja::BrowserResult { id, ok: false, text });
+        wire.ends(1).await;
+    });
+}
+
+/// A thread is seen beside the room or the chat, where the page would be.
+#[test]
+fn a_thread_has_no_browser_and_a_chat_has_the_one_that_opens_by_itself() {
+    const BY_ITSELF: &str = "Waja already opens its home page";
+    for in_room in [true, false] {
+        let m = thread(vec![chat_text("เสร็จ")]);
+        m.t.app.set_env("WAJA_APP_BROWSER", Some("1"));
+        front(&m.t, async |wire| {
+            if !in_room {
+                chat::new(&m.t.app, "").unwrap();
+                wire.say(&message(1, "ทำ", &[]));
+            } else {
+                wire.say(&ToWaja::Room(RoomTurn {
+                    cause: RoomCause::Thread,
+                    about: vec![],
+                    upto: 0,
+                    ..called("ทำ")
+                }));
+            }
+            wire.ends(1).await;
+        });
+        let system = bodies(&m.t)[0]["messages"][0]["content"].to_string();
+        let has = m.tools(0).contains(&"browser".into());
+        assert_eq!((has, system.contains(BY_ITSELF)), (!in_room, !in_room));
+    }
 }

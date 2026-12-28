@@ -17,6 +17,7 @@ use rune::{El, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{MenuItem, Placement, TextArea, TextAreaMetrics};
 
 use super::composer::{self, Menu, toggle};
+use super::panel::Tab;
 use super::parts::{self, Kind, icons, line, small};
 use super::sure::Sure;
 use super::window::Screen;
@@ -147,6 +148,18 @@ impl Screen {
         self.names_typed();
         let room = self.room.of.clone();
         self.act(Action::TypeInRoom { room, text }, tx);
+    }
+
+    /// Puts this below what is typed already.
+    pub(super) fn adds_in_room(&mut self, text: &str, tx: &mut Tx) {
+        let edit = self.room_edit();
+        edit.set_caret(edit.text.len());
+        if !edit.text.is_empty() && !edit.text.ends_with(char::is_whitespace) {
+            edit.insert("\n");
+        }
+        edit.insert(text);
+        self.typed_in_room(tx);
+        tx.focus_when_shown(FIELD, false);
     }
 
     /// Puts this into the empty field.
@@ -412,7 +425,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     match s.studio.composer {
         Some(Menu::Room) => {
             let goes = room.item.id.clone();
-            rune_kit::Menu::new(MORE)
+            let mut menu = rune_kit::Menu::new(MORE)
                 .open(true)
                 .label(lang.text("เมนูของห้อง"))
                 .placement(Placement::BottomEnd)
@@ -422,8 +435,18 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                     MenuItem::new(lang.text("ตั้งค่าห้อง"))
                         .lead(parts::icon(&icons::SLIDERS, on.ink))
                         .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(settings::For::All, tx)),
-                )
-                .separator()
+                );
+            if s.studio.embedded {
+                menu = menu.item(
+                    MenuItem::new(lang.text("เบราว์เซอร์"))
+                        .lead(parts::icon(&icons::WORLD, on.ink))
+                        .on_select(|s: &mut Screen| {
+                            s.studio.composer = None;
+                            s.select_panel(Tab::Browser);
+                        }),
+                );
+            }
+            menu.separator()
                 .item(
                     MenuItem::new(lang.text("ลบห้อง"))
                         .lead(parts::icon(&icons::DELETE, on.bad))

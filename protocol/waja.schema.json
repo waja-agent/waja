@@ -422,7 +422,8 @@
             "worktree": { "type": "string", "description": "The folder of the worker's own copy of the project: a Git worktree, or a clone of a folder without Git" } } } } },
         { "required": ["browser"], "properties":{"browser":{
           "type":"object","required":["id","action","target","text"],
-          "properties":{"id":{"type":"integer"},"action":{"type":"string"},"target":{"type":"integer"},"text":{"type":"string"}}
+          "properties":{"id":{"type":"integer"},"action":{"type":"string"},"target":{"type":"integer"},"text":{"type":"string"},
+            "request":{"type":"string","description":"Only from the chat of an agent in a room: the words of the user that its turn began with. Which address may be opened is judged by them alone."}}
         }}},
         { "required": ["choice"], "properties":{"choice":{"$ref":"#/$defs/choice"}} },
         { "required": ["chosen"], "properties":{"chosen":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}} },

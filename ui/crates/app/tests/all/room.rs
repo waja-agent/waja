@@ -18,6 +18,7 @@ use crate::agents::{agent, agents};
 use crate::drive::{DONE, Drive, FOLDER, OK, SETUP, TURN, brief, call, chats, held, item, transcript};
 use crate::window::{WIDE, Window, near, sidebar_drag, stands};
 
+mod browser;
 mod memory;
 
 const ROOM: &str = "r1";

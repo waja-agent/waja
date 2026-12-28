@@ -1,6 +1,8 @@
 //! Only an explicit request in the foreground chat can initiate navigation.
 //! Never follow links in terminal output, history, or streaming fragments.
-use super::{Screen, Tab, valid};
+//! In a room nothing opens by itself, and an agent may open what the user asked for only.
+use super::{Owner, Screen, Tab, valid};
+use crate::views::room::settings::For;
 use crate::{
     chat::{From, Slot},
     items::{Item, Sent},
@@ -164,6 +166,14 @@ fn intent(text: &str) -> Option<Intent> {
     (web || site.is_some()).then(|| Intent::WaitForSite(site.map(str::to_owned)))
 }
 
+/// Whether the user asked for this address: they wrote it, or asked for Google.
+fn asked_for(user: &str, url: &str) -> bool {
+    let url = url.trim_end_matches('/');
+    let is_named = requested_address(user, true).is_some_and(|asked| asked.trim_end_matches('/') == url);
+    let is_google = matches!(url, "https://www.google.com" | "https://google.com");
+    is_named || (is_google && matches!(intent(user), Some(Intent::Open(home)) if home == GOOGLE_HOME))
+}
+
 impl Screen {
     fn send_browser_result(&mut self, slot: Slot, id: u64, ok: bool, text: String, tx: &mut rune::Tx) {
         use crate::shell::{Action, Event};
@@ -188,7 +198,7 @@ impl Screen {
                 self.preview(url);
                 return;
             }
-            if !ok || !super::in_chat(self) || self.voice.open || self.lists {
+            if !ok || !(super::in_chat(self) || super::in_room(self)) || self.voice.open || self.lists {
                 return;
             }
             if let Some(url) = text.strip_prefix("open ").filter(|url| valid(url)) {
@@ -197,6 +207,7 @@ impl Screen {
                 match text.as_str() {
                     "fold" => self.fold_panel(),
                     "expand" => self.studio.panes.full = !self.studio.panes.full,
+                    "files" if super::in_room(self) => self.opens_room_settings(For::Folders, tx),
                     "files" => self.select_panel(Tab::Files),
                     _ => {
                         if let Some(url) = text.strip_prefix("ask ").filter(|url| valid(url)) {
@@ -250,6 +261,12 @@ impl Screen {
             self.send_browser_result(slot, id, false, "Another browser action is in progress.".into(), tx);
             return;
         }
+        if self.shell.chat(slot).is_some_and(|chat| chat.room.is_some()) {
+            if let Err(why) = self.browser_in_room(slot, &command) {
+                self.send_browser_result(slot, id, false, why.into(), tx);
+            }
+            return;
+        }
         if foreground && action == "open" {
             let requested = self
                 .shell
@@ -264,15 +281,7 @@ impl Screen {
                         _ => None,
                     })
                 })
-                .is_some_and(|user| {
-                    requested_address(user, true)
-                        .as_deref()
-                        .is_some_and(|url| url.trim_end_matches('/') == text.trim_end_matches('/'))
-                        || (matches!(
-                            text.trim_end_matches('/'),
-                            "https://www.google.com" | "https://google.com"
-                        ) && matches!(intent(user), Some(Intent::Open(url)) if url == GOOGLE_HOME))
-                });
+                .is_some_and(|user| asked_for(user, text));
             let local_run = local(text)
                 && self
                     .studio
@@ -291,23 +300,83 @@ impl Screen {
                 return;
             }
         }
-        if foreground && self.studio.panel == Some(Tab::Browser) && self.studio.panes.owner == Some(slot) {
-            let panes = &mut self.studio.panes;
-            panes.sequence += 1;
-            if let Some(host) = &mut self.host
-                && host.browser_command(panes.sequence, &command)
-            {
-                panes.active = Some((panes.sequence, slot, id));
-                return;
-            }
+        let panes = &self.studio.panes;
+        let is_open =
+            self.studio.panel == Some(Tab::Browser) && panes.owner == Some(Owner::Chat(slot)) && !panes.foreign;
+        if !(foreground && is_open && self.asks_host(slot, id, &command)) {
+            self.send_browser_result(
+                slot,
+                id,
+                false,
+                "Browser unavailable. Use the visible Browser of this chat only. Do not retry a closed pane.".into(),
+                tx,
+            );
         }
-        self.send_browser_result(
-            slot,
+    }
+
+    /// Whether the page was told what to do. Its answer comes with the ticket.
+    fn asks_host(&mut self, slot: Slot, id: u64, command: &FromWaja) -> bool {
+        let panes = &mut self.studio.panes;
+        panes.sequence += 1;
+        let is_told = self
+            .host
+            .as_mut()
+            .is_some_and(|host| host.browser_command(panes.sequence, command));
+        if is_told {
+            panes.active = Some((panes.sequence, slot, id));
+        }
+        is_told
+    }
+
+    /// An agent uses the page beside its room, which has to be in the window. What it may open is judged by the
+    /// words of the user that its turn began with, whoever asked it. The page is one for all: the numbers that
+    /// one agent has read mean something else once another one has been there.
+    fn browser_in_room(&mut self, slot: Slot, command: &FromWaja) -> Result<(), &'static str> {
+        const AWAY: &str =
+            "Browser unavailable. The user has to have this room and its browser in the window. Do not retry.";
+        let FromWaja::Browser {
             id,
-            false,
-            "Browser unavailable. Use the visible Browser of this chat only. Do not retry a closed pane.".into(),
-            tx,
-        );
+            action,
+            text,
+            request,
+            ..
+        } = command
+        else {
+            return Err(AWAY);
+        };
+        let chat = self.shell.chat(slot).ok_or(AWAY)?;
+        let is_here = super::in_room(self) && self.shell.open_room() == chat.room.as_deref() && !chat.thread;
+        if !self.studio.embedded || !is_here || self.lists || self.voice.open {
+            return Err(AWAY);
+        }
+        let held = self.studio.panes.held.filter(|_| self.has_browser_here());
+        let another = held.filter(|held| *held != slot);
+        if another
+            .and_then(|held| self.shell.chat(held))
+            .is_some_and(|chat| chat.works())
+        {
+            return Err("Another agent of the room uses the browser until its turn ends. Go on without it and say so.");
+        }
+        if action == "open" {
+            let user = request.as_deref().unwrap_or_default();
+            let runs = local(text) && matches!(intent(user), Some(Intent::WaitForSite(None)));
+            if !(asked_for(user, text) || runs) || !self.preview(text) {
+                return Err("Open only a URL in the message of the user or a requested local preview.");
+            }
+        } else if self.panel_here() != Some(Tab::Browser) {
+            return Err(AWAY);
+        } else if self.studio.panes.foreign {
+            return Err(
+                "The page was opened for another chat. Open a URL in the message of the user, or ask them for it.",
+            );
+        } else if held != Some(slot) && action != "read" {
+            return Err("The page may be another one since you read it. Read it again.");
+        }
+        if !self.asks_host(slot, *id, command) {
+            return Err(AWAY);
+        }
+        self.studio.panes.held = Some(slot);
+        Ok(())
     }
 
     pub(in crate::views) fn preview(&mut self, url: &str) -> bool {
@@ -315,7 +384,10 @@ impl Screen {
             return false;
         }
         self.studio.panes.request = None;
-        self.studio.panes.owner = self.shell.shown();
+        let here = self.owner_here();
+        self.studio.panes.belongs_to(here);
+        self.studio.panes.foreign = false;
+        self.studio.panes.held = None; // whoever has read the page before has read another one
         self.select_panel(Tab::Browser);
         if let Some(host) = &mut self.host {
             host.navigate(url);

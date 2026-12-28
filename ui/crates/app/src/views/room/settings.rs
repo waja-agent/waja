@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use rune::{El, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
-use waja_protocol::{NoReply, RoomItem, RoomRules, RoomSave};
+use waja_protocol::{NoReply, RoomBrowser, RoomItem, RoomRules, RoomSave};
 
 use super::form::{LENGTH, MOST};
 use crate::look::{self, Ground, Look};
@@ -63,6 +63,7 @@ pub(in crate::views) enum For {
     Members,
     /// Somebody is to come into it.
     Adds,
+    Folders,
 }
 
 /// What is seen of the settings.
@@ -81,6 +82,7 @@ enum List {
     NoReply,
     AtOnce,
     Handoffs,
+    Browser,
 }
 
 /// The texts of a room.
@@ -149,6 +151,7 @@ enum Change {
     NoReply(NoReply),
     AtOnce(u64),
     Handoffs(u64),
+    Browser(RoomBrowser),
     Memory(bool),
     FolderIn(String),
     FolderOut(String),
@@ -173,7 +176,7 @@ impl Change {
             Change::Text(which, _) => Place::Text(*which),
             Change::In(_) | Change::Out(_) | Change::Lead(_) => Place::Members,
             Change::Look(_) => Place::Look,
-            Change::NoReply(_) | Change::AtOnce(_) | Change::Handoffs(_) => Place::Rules,
+            Change::NoReply(_) | Change::AtOnce(_) | Change::Handoffs(_) | Change::Browser(_) => Place::Rules,
             Change::Memory(_) => Place::Memory,
             Change::FolderIn(_) | Change::FolderOut(_) => Place::Folders,
         }
@@ -192,6 +195,7 @@ impl Change {
             Change::NoReply(way) => rules.no_reply = *way,
             Change::AtOnce(many) => rules.at_once = *many,
             Change::Handoffs(many) => rules.handoffs = *many,
+            Change::Browser(who) => rules.browser = *who,
             Change::Memory(is) => rules.memory = *is,
             Change::FolderIn(folder) if rules.folders.len() < RoomRules::FOLDERS && !rules.folders.contains(folder) => {
                 rules.folders.push(folder.clone());
@@ -266,6 +270,10 @@ impl Screen {
             For::All => (None, NAME),
             For::Members => (Some(members::ALL), ADDS),
             For::Adds => (Some(members::OTHERS), ADDS),
+            For::Folders => {
+                self.room.settings.page = Sub::Folders;
+                (None, "room-settings-back")
+            }
         };
         if let Some(seen) = seen {
             tx.scroll_into_view_in(BODY, seen);

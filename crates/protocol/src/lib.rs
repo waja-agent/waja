@@ -81,6 +81,9 @@ pub enum FromWaja {
         action: String,
         target: u64,
         text: String,
+        /// The words of the user that the turn began with, from an agent in a room. What it may open is judged
+        /// by them alone.
+        request: Option<String>,
     },
     Choice {
         id: u64,
@@ -800,6 +803,7 @@ fn from_object(message: &Object) -> Result<FromWaja, String> {
             action: text(kind, o, "action")?,
             target: number(kind, o, "target")?,
             text: text(kind, o, "text")?,
+            request: some_text(kind, o, "request")?,
         },
         "choice" => FromWaja::Choice {
             id: number(kind, o, "id")?,
@@ -1097,11 +1101,13 @@ fn from_value(message: &FromWaja) -> Value {
             action,
             target,
             text,
+            request,
         } => {
             put(&mut o, "id", *id);
             put(&mut o, "action", action.as_str());
             put(&mut o, "target", *target);
             put(&mut o, "text", text.as_str());
+            put_some(&mut o, "request", request);
             "browser"
         }
         FromWaja::Choice { id, prompt, more } => {

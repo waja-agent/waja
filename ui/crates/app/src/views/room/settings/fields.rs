@@ -2,7 +2,7 @@
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Menu, MenuItem, Placement, TextArea, TextInput};
-use waja_protocol::{NoReply, RoomItem, RoomRules};
+use waja_protocol::{NoReply, RoomBrowser, RoomItem, RoomRules};
 
 use super::{AROUND, Change, List, NAME, Place, Sub, Text, Typed, part, wrong};
 use crate::look::{self, Ground};
@@ -16,6 +16,7 @@ const LOOKS: &str = "room-settings-looks";
 const NO_REPLY: &str = "room-no-reply";
 const AT_ONCE: &str = "room-at-once";
 const HANDOFFS: &str = "room-handoffs";
+const BROWSER: &str = "room-browser";
 
 impl Screen {
     fn settings_text<R>(&self, which: Text, room: &RoomItem, show: impl FnOnce(&TextEdit) -> R) -> R {
@@ -231,6 +232,14 @@ fn no_reply(way: NoReply) -> &'static str {
     }
 }
 
+fn browses(who: RoomBrowser) -> &'static str {
+    match who {
+        RoomBrowser::Every => "ทุกตัว",
+        RoomBrowser::Lead => "เฉพาะตัวหลัก",
+        RoomBrowser::None => "ไม่ให้ใช้",
+    }
+}
+
 /// One thing that is set: what it is at the left, and the control at the right.
 pub(super) fn setting(on: &Ground, name: &'static str, control: El) -> El {
     row()
@@ -285,6 +294,10 @@ pub(super) fn rules(s: &Screen, on: &Ground, room: &RoomItem) -> El {
             "ส่งต่องานต่อคำขอ",
             lang.or_usual(rules.handoffs, usual.handoffs),
         ))
+        .children(s.studio.embedded.then(|| {
+            let who = lang.text(browses(rules.browser)).to_owned();
+            drops(List::Browser, BROWSER, "เบราว์เซอร์", who)
+        }))
         .children(old)
         .children(wrong(on, s.room.settings.wrong(&room.id, Place::Rules)).map(|why| why.px(AROUND)))
 }
@@ -330,6 +343,12 @@ pub(in crate::views::room) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El
                 menu.item(item(name, rules.handoffs == many, Change::Handoffs(many)))
             },
         ),
+        List::Browser => [RoomBrowser::Every, RoomBrowser::Lead, RoomBrowser::None]
+            .into_iter()
+            .fold(menu(BROWSER, "เบราว์เซอร์"), |menu, who| {
+                let name = lang.text(browses(who)).to_owned();
+                menu.item(item(name, rules.browser == who, Change::Browser(who)))
+            }),
     };
     menu.build_overlay(&on.kit, over);
 }

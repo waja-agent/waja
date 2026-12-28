@@ -70,7 +70,7 @@ pub(crate) fn reply(app: &App, id: u64, ok: bool, text: String) {
 
 /// The room of the open chat when its agent may use the tool there: the chat is the one of a member, and
 /// whoever runs the room has it open.
-fn place(app: &App) -> Option<String> {
+pub(crate) fn place(app: &App) -> Option<String> {
     let meta = chat::meta(app);
     let member = kept(app) && meta.contains_key(chat::ROOM) && !meta.contains_key("parent_chat");
     member.then(|| chat::in_room(&meta)).flatten()

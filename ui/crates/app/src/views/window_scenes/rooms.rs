@@ -420,6 +420,7 @@ fn with_rules(s: &mut Screen) -> &mut Screen {
         ..RoomRules::default()
     };
     works(&mut p, &RoomItem { rules, ..sales });
+    p.s.studio.embedded = true;
     p.s
 }
 
