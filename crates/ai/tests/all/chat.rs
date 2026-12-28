@@ -421,6 +421,49 @@ fn cache_marks_the_system_prompt_and_the_last_message() {
     assert!(!wire.to_string().contains("cache_control"));
 }
 
+/// A gateway caches the text that it has read. A result that went out as a block with the marker and
+/// comes back as plain text is another text there, and nothing behind it is found again.
+#[test]
+fn a_tool_result_keeps_its_form_when_the_cache_marker_moves_on() {
+    let mark = json!({"type": "ephemeral"});
+    let body = Map::new();
+    let call = |id: &str| {
+        msg(json!({"role": "assistant", "content": "", "tool_calls": [
+            {"id": id, "type": "function", "function": {"name": "ls", "arguments": "{}"}},
+        ]}))
+    };
+    let result = |id: &str, text: &str| msg(json!({"role": "tool", "tool_call_id": id, "content": text}));
+    let mut messages = vec![
+        msg(json!({"role": "system", "content": "rules"})),
+        msg(json!({"role": "user", "content": "look"})),
+        call("a"),
+        result("a", "one"),
+    ];
+    let sent = |messages: &[Message]| {
+        let wire = Chat
+            .encode(&keeping("a", messages, &body, &[], "cache_control"))
+            .unwrap();
+        wire["messages"].as_array().unwrap().clone()
+    };
+    let mut first = sent(&messages);
+    assert_eq!(
+        first[3],
+        json!({"role": "tool", "tool_call_id": "a", "content": "one", "cache_control": mark})
+    );
+    messages.extend([call("b"), result("b", "two")]);
+    let second = sent(&messages);
+    first[3].as_object_mut().unwrap().remove("cache_control");
+    assert_eq!(first, second[..4], "all but the marker is as it was");
+    assert_eq!(second[5]["cache_control"], mark);
+    // an empty result takes no marker, and a picture carries it as before
+    let empty = [result("a", "")];
+    assert!(sent(&empty)[0].get("cache_control").is_none());
+    let picture = [msg(
+        json!({"role": "tool", "tool_call_id": "a", "content": [{"type": "text", "text": "x"}]}),
+    )];
+    assert_eq!(sent(&picture)[0]["content"][0]["cache_control"], mark);
+}
+
 #[test]
 fn cache_marks_a_message_once_and_leaves_an_array_and_empty_content_alone() {
     let mark = json!({"type": "ephemeral"});

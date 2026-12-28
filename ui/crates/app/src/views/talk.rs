@@ -127,6 +127,8 @@ enum Row {
 /// Steps that stand together, with the number of the first one, and whether they are shown.
 struct Group {
     steps: Range<usize>,
+    /// Those that its head tells of.
+    told: Range<usize>,
     first: u64,
     open: bool,
 }
@@ -206,8 +208,21 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
             n = steps.end;
             let goes_on = now.is_some_and(|now| steps.contains(&now));
             let first = number;
-            let group = Group { steps, first, open };
-            if goes_on {
+            let before = if goes_on {
+                activity::before(items, &steps)
+            } else {
+                Some(steps.clone())
+            };
+            let told = before.clone().unwrap_or_else(|| steps.clone());
+            let group = Group {
+                steps,
+                told,
+                first,
+                open,
+            };
+            // The last line tells what goes on. The head of what is done stays where it is meanwhile, or all
+            // that is below it would jump with each step that begins and ends.
+            if before.is_none() {
                 group_now = Some(group);
                 continue;
             }
@@ -543,9 +558,9 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
             let item = chat.items.threads(*n).get(*at)?;
             room::thread::card(s, on, &s.shell.thread(&item.chat)?)
         }
-        Row::Steps(Group { steps, first, open }) => {
-            chat.items.get(steps.clone())?;
-            activity::fold(on, chat, *first, steps.clone(), *open, touch, wide)
+        Row::Steps(group) => {
+            chat.items.get(group.steps.clone())?;
+            activity::fold(on, chat, group, touch, wide, still)
         }
         Row::Plan(plan) => {
             chat.items.get(plan.clone())?;
@@ -787,7 +802,7 @@ fn working(s: &Screen, chat: &Chat, on: &Ground, group: Option<&Group>, (wide, t
         .children(beside);
     let head = match group {
         None => head,
-        Some(Group { steps, first, open }) => {
+        Some(Group { steps, first, open, .. }) => {
             let (steps, first, open) = (steps.clone(), *first, *open);
             head.key(format!("tools-{first}"))
                 .role("button")

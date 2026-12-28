@@ -5,13 +5,15 @@ use std::time::Duration;
 use tokio::time::Instant;
 use waja_util::Cancel;
 
-/// Seconds until control goes back: without any output, without new output, in total, quiet at a question.
+/// Seconds until control goes back: without any output, without new output, in total, quiet at a question, and
+/// as soon as there is something to look at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Timers {
     pub first: f64,
     pub between: f64,
     pub total: f64,
     pub dialog: f64,
+    pub look: f64,
 }
 
 /// For a command or input.
@@ -20,6 +22,7 @@ pub const RUN: Timers = Timers {
     between: 30.0,
     total: 240.0,
     dialog: 2.0,
+    look: 60.0,
 };
 /// For waiting on what runs.
 pub const WAIT: Timers = Timers {
@@ -27,12 +30,12 @@ pub const WAIT: Timers = Timers {
     between: 60.0,
     total: 600.0,
     dialog: 2.0,
+    look: 60.0,
 };
 pub const POLL: Duration = Duration::from_millis(50);
 /// Bytes kept in each PTY capture buffer before the tool layer saves and previews output.
 pub const LIMIT: usize = 4 * 1024 * 1024;
-pub const TIMEOUT_HINT: &str =
-    "Same session, omit command. Wait by default, background=true to notify on completion, reset=true to kill session.";
+pub const TIMEOUT_HINT: &str = "Same session, omit command. Wait by default, wait_seconds=540 to stay until it ends, background=true to notify on completion, reset=true to kill session.";
 
 /// What a last line looks like when a program asks.
 static DIALOG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)y/n|yes/no|:\s*$|\?\s*$").expect("valid DIALOG"));
@@ -46,6 +49,9 @@ pub struct Followed {
     /// Output ended in a prompt while the program remained active.
     pub dialog: bool,
 }
+
+/// Said when a long wait hands over what was printed early.
+pub const LOOK_HINT: &str = "Read what it made so far. Wrong or incomplete: end it now with reset=true and fix it. Right: same session, omit command, wait_seconds=540 to stay until it ends.";
 
 /// Collect output until the command ends or it is time to hand control back. `None` when
 /// `cancel` is set; the buffers are then left as they are.
@@ -75,6 +81,8 @@ pub async fn follow(shell: &Shell, timers: Timers, cancel: &Cancel) -> Option<Fo
             format!("[The shell exited with code {code}. The next command starts a new one.]")
         } else if since(start) > timers.total {
             format!("[Still running after {}s. {TIMEOUT_HINT}]", timers.total)
+        } else if since(start) > timers.look && (got || shell.buffered()) {
+            format!("[Still running after {}s. {LOOK_HINT}]", timers.look)
         } else if !got && since(start) > timers.first {
             format!("[No output for {}s. {TIMEOUT_HINT}]", timers.first)
         } else if got && since(last) > timers.between {

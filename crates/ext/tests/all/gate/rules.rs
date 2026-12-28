@@ -1200,6 +1200,7 @@ fn a_shell_goes_on_after_a_message_and_not_after_a_new_rule() {
         between: 1.0,
         total: 2.0,
         dialog: 0.2,
+        look: 60.0,
     };
     waja_ext::terminal::set_times(&t.app, short, short);
     let told = says(json!({"session": 1}));

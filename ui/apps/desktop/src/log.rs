@@ -111,6 +111,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::Compose { .. } | Action::Type { .. } | Action::TypeIsland { .. } | Action::TypeInRoom { .. } => {
             return None;
         }
+        Action::SetEffort { .. } => "set effort",
         Action::Send { .. } | Action::SendVoice { .. } => "send",
         Action::SendAgain { .. } => "send again",
         Action::NewChat { .. } | Action::NewProjectChat { .. } => "new chat",

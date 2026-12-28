@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use rune::{El, row, text};
+use rune::{El, Spring, SpringPair, Transition, row, text};
 
 use super::activity::{foreground, poll};
 use super::{Chat, Ground, Item, StepState, look, script, waits};
@@ -17,9 +17,23 @@ use crate::{language::Language, words};
 const BESIDE: f32 = 6.0;
 /// The most files that are named. More are counted.
 const NAMED: usize = 2;
+/// How words make room for others while the group grows, and how those come and go. What goes is gone before what
+/// comes is seen, so the two are never read on top of each other.
+const GLIDES: Spring = Spring::new(0.36, 0.0);
+const COMES: Spring = Spring::new(0.2, 0.0);
+const GOES: Spring = Spring::new(0.1, 0.0);
+const AFTER: f32 = 0.06;
+/// The soft edge at which words come out while their place gets wider. It lies behind them, so they are whole when
+/// they stand, and a label that [`grows`](Label::draw) ends with one.
+pub(super) const EDGE: f32 = 12.0;
+
+/// The part that says what the last step was for.
+const ABOUT: &str = "about";
 
 /// What was done with one verb.
 struct Part {
+    /// Which part it is, whatever it says.
+    id: &'static str,
     verb: &'static str,
     things: Vec<String>,
     /// How many lines came and went, if that is known. They stand behind the things.
@@ -27,9 +41,14 @@ struct Part {
 }
 
 impl Part {
-    fn new(verb: &'static str, things: Vec<String>) -> Part {
+    fn new(id: &'static str, verb: &'static str, things: Vec<String>) -> Part {
         let lines = (0, 0);
-        Part { verb, things, lines }
+        Part {
+            id,
+            verb,
+            things,
+            lines,
+        }
     }
 
     fn counts(&self) -> impl Iterator<Item = (bool, String)> {
@@ -53,7 +72,7 @@ pub(super) struct Label {
 impl Label {
     fn one(thing: impl Into<String>) -> Label {
         Label {
-            parts: vec![Part::new("", vec![thing.into()])],
+            parts: vec![Part::new("one", "", vec![thing.into()])],
         }
     }
 
@@ -101,47 +120,107 @@ impl Label {
         self.parts.iter().map(|part| part.things().count()).sum()
     }
 
-    /// As much of it as there is `room` for. What is left out is counted.
-    pub fn draw(&self, on: &Ground, room: f32) -> El {
+    /// As much of it as there is `room` for. What is left out is counted. While the group `grows`, each of its
+    /// words has a place of its own: what is the same before and after stands still or glides, and only what is
+    /// new comes in.
+    pub fn draw(&self, on: &Ground, room: f32, grows: bool) -> El {
         let told = |says: &str, colour| text(says.to_string()).font(look::UI).color(colour);
         let word = |says: &str| told(says, on.mute).group_color(on.ink);
-        let dot = || told("·", on.mute).px(BESIDE);
+        let dot = || told("·", on.mute).key("dot").px(BESIDE);
         let (fits, long) = self.fits(room);
+        let grows = grows && !long;
         let mut left = fits;
-        let mut line = row().items_center().shrink().min_w(0.0);
+        let mut line = row().key("label").items_center().shrink().min_w(0.0);
+        if grows {
+            line = line.animate_layout().motion(GLIDES).pr(EDGE).clip_x();
+        }
+        // what comes without a press lands at once, unless each thing that moves says that it does not
+        let moves = |what: El| if grows { what.animated_changes() } else { what };
         for (n, part) in self.parts.iter().enumerate() {
             if left == 0 {
                 break;
             }
-            line = line.children((n > 0).then(dot));
+            let mut place = moves(row().key(part.id).items_center()).children((n > 0).then(|| moves(dot())));
+            if long {
+                place = place.shrink().min_w(0.0);
+            }
             if !part.verb.is_empty() {
-                line = line.child(word(part.verb).pr(BESIDE));
+                place = place.child(moves(word(part.verb).key("verb").pr(BESIDE)));
             }
             let shown = part.things().count().min(left);
             for (k, thing) in part.things().enumerate().take(shown) {
                 // the comma belongs to the word before it, also for who has the words read out
                 let comma = if k + 1 < shown { ", " } else { "" };
-                let thing = word(&format!("{thing}{comma}"));
-                // nothing else tells the whole of it, so it is not cut
-                let thing = if long {
-                    thing.wrap().shrink().min_w(0.0).py(6.0)
+                place = place.child(if grows && part.id == ABOUT {
+                    changes("words".into(), thing, word(thing))
+                } else if grows {
+                    let pieces = pieces(thing)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, (number, says))| match number {
+                            true => changes(format!("number-{n}"), says, word(says)),
+                            false => changes(format!("words-{n}"), "words", word(says)),
+                        });
+                    let comma = (!comma.is_empty()).then(|| moves(word(comma).key("comma")));
+                    let thing = moves(row().key(kind(thing)).items_center());
+                    thing.children(pieces).children(comma)
                 } else {
-                    thing
-                };
-                line = line.child(thing);
+                    let thing = word(&format!("{thing}{comma}"));
+                    // nothing else tells the whole of it, so it is not cut
+                    match long {
+                        true => thing.wrap().shrink().min_w(0.0).py(6.0),
+                        false => thing,
+                    }
+                });
             }
-            line = line.children(part.counts().map(|(came, count)| {
-                let ink = if came { on.good } else { on.bad };
-                told(&count, ink).pl(BESIDE)
+            place = place.children(part.counts().map(|(came, count)| {
+                let (key, ink) = if came { ("came", on.good) } else { ("went", on.bad) };
+                let count = told(&count, ink).pl(BESIDE);
+                moves(count.key(key))
             }));
+            line = line.child(place);
             left -= shown;
         }
         let more = self.things() - fits;
         if more > 0 {
-            line = line.child(dot()).child(word(&format!("+{more}")));
+            let more = format!("+{more}");
+            let rest = moves(row().key("rest").items_center());
+            line = line.child(rest.child(moves(dot())).child(moves(word(&more).key("more"))));
         }
-        line
+        moves(line)
     }
+}
+
+/// The place of words that may be others the next time, which are told apart by `which`. The old ones go, then the
+/// new ones come, and at the edge of a place that gets wider they are cut softly.
+fn changes(place: String, which: &str, words: El) -> El {
+    let comes = Transition::opacity().springs(SpringPair::new(COMES, GOES));
+    let words = words.key(which.to_string()).transition(comes).enter_delay(AFTER);
+    let soft = row().key(place).clip_fade_x_linear(0.0, EDGE).animated_changes();
+    soft.pr(EDGE).mr(-EDGE).child(words.animated_changes())
+}
+
+/// The numbers in a count, and the words around them.
+fn pieces(count: &str) -> Vec<(bool, &str)> {
+    let number = |c: char| c.is_ascii_digit();
+    let mut pieces = Vec::new();
+    let mut rest = count;
+    while !rest.is_empty() {
+        let first = rest.starts_with(number);
+        let end = rest.find(|c| number(c) != first).unwrap_or(rest.len());
+        let (piece, behind) = rest.split_at(end);
+        pieces.push((first, piece));
+        rest = behind;
+    }
+    pieces
+}
+
+/// What a count is of, the same for one and for more.
+fn kind(count: &str) -> String {
+    let words: String = count.chars().filter(|c| !c.is_ascii_digit()).collect();
+    let one = words.trim();
+    let one = one.strip_suffix('s').unwrap_or(one);
+    one.strip_suffix('e').unwrap_or(one).to_string()
 }
 
 /// A number with a comma between its thousands.
@@ -247,11 +326,18 @@ impl<'a> Counts<'a> {
                 "glob" | "grep" | "session_search" | script::SEARCH | script::LOAD => n.searches += 1,
                 "websearch" => n.web_searches += 1,
                 "fetch" => n.pages += 1,
+                "mcp" => add(&mut n.used, super::tool_name(lang, app(text).unwrap_or(tool))),
                 _ => add(&mut n.used, super::tool_name(lang, tool)),
             }
         }
         n
     }
+}
+
+/// The app that a call of its server goes to. A call names it first, and a method has a slash.
+fn app(text: &str) -> Option<&str> {
+    let first = text.split_whitespace().next()?;
+    (!first.contains('/')).then_some(first)
 }
 
 /// So many of a thing, in English by whether there is one.
@@ -316,14 +402,14 @@ pub(super) fn calls<'a>(lang: Language, calls: impl Iterator<Item = &'a Item>) -
 fn of(lang: Language, steps: &[Told], waits: impl Fn(&Item) -> bool) -> Label {
     let n = Counts::of(lang, steps, waits);
     let mut parts = Vec::new();
-    let mut add = |verb: &str, things: Vec<String>| {
-        let verb = match (lang.english(), verb) {
+    let mut add = |id: &'static str, things: Vec<String>| {
+        let verb = match (lang.english(), id) {
             (true, "edited") => "Edited",
             (true, "ran") => "Ran",
             (true, "used") => "Used",
             (true, "read") => "Read",
             (true, "explored") => "Explored",
-            (_, "") => "",
+            (_, ABOUT | "more") => "",
             (true, _) => "Started",
             (false, "edited") => "แก้ไข",
             (false, "ran") => "เรียกใช้",
@@ -332,7 +418,7 @@ fn of(lang: Language, steps: &[Told], waits: impl Fn(&Item) -> bool) -> Label {
             (false, "explored") => "สำรวจ",
             (false, _) => "เริ่มแล้ว",
         };
-        parts.push(Part::new(verb, things));
+        parts.push(Part::new(id, verb, things));
     };
     if n.edits > 0 {
         let files = if n.files.len() > NAMED {
@@ -345,10 +431,10 @@ fn of(lang: Language, steps: &[Told], waits: impl Fn(&Item) -> bool) -> Label {
     }
     let purposes = n.purposes.len();
     if let Some(last) = n.purposes.last() {
-        add("", vec![super::parts::honest(last)]);
+        add(ABOUT, vec![super::parts::honest(last)]);
         if purposes > 1 {
             add(
-                "",
+                "more",
                 vec![count(lang, purposes - 1, "more step", "more steps", ["อีก ", "ขั้น"])],
             );
         }
@@ -386,7 +472,7 @@ fn of(lang: Language, steps: &[Told], waits: impl Fn(&Item) -> bool) -> Label {
         } else {
             "เรียกใช้"
         };
-        parts.push(Part::new(verb, things));
+        parts.push(Part::new("ran", verb, things));
     }
     if n.edits > 0
         && let Some(edited) = parts.first_mut()
@@ -410,10 +496,11 @@ fn of(lang: Language, steps: &[Told], waits: impl Fn(&Item) -> bool) -> Label {
     let first = |n: usize| thought(steps[n].1) && !(n > 0 && thought(steps[n - 1].1));
     match (0..steps.len()).filter(|n| first(*n)).count() {
         0 => Label {
-            parts: vec![Part::new(lang.text(words::UPDATES), vec![])],
+            parts: vec![Part::new("one", lang.text(words::UPDATES), vec![])],
         },
         n => Label {
             parts: vec![Part::new(
+                "one",
                 if lang.english() { "Used" } else { "ใช้" },
                 vec![count(lang, n, "Thought", "Thoughts", ["", words::THOUGHT])],
             )],
@@ -500,6 +587,22 @@ mod tests {
             "เรียกใช้ 1 คำสั่ง · อ่าน 2 ไฟล์, ค้นหา 1 ครั้ง"
         );
         assert_eq!(says(Language::English, &steps[3..4]), "Explored 1 search");
+    }
+
+    #[test]
+    fn a_call_of_an_app_is_told_by_the_name_of_the_app() {
+        let call = |text| step("mcp", text, StepState::Ok);
+        let steps = [
+            call("playwright tools/call browser_navigate"),
+            call("playwright tools/call browser_click"),
+            call("context7 tools/list"),
+        ];
+        assert_eq!(says(Language::English, &steps), "Used playwright, context7");
+        assert_eq!(says(Language::Thai, &steps[..2]), "ใช้ playwright");
+        // nothing there names one
+        for text in ["mcp", "", "tools/list playwright"] {
+            assert_eq!(says(Language::English, &[call(text)]), "Used mcp", "{text}");
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ const SHORT: Timers = Timers {
     first: 10.0,
     between: 10.0,
     total: 20.0,
-    dialog: RUN.dialog,
+    ..RUN
 };
 
 /// What a shell needs: the test world's environment is empty.

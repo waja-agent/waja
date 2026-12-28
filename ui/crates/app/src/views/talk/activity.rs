@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::{Chat, El, Ground, Item, Screen, StepState, el, icons, label, look, question, row, script};
+use super::{Chat, El, Ground, Group, Item, Screen, StepState, el, icons, label, look, question, row, script};
 use crate::chat::{Items, Slot};
 
 // A terminal can return control to the model many times during one command.
@@ -75,6 +75,22 @@ pub(super) fn now(chat: &Chat) -> Option<usize> {
     (is_step(&chat.items[last]) && chat.items.purpose(last).is_some()).then_some(last)
 }
 
+/// The steps of a group before the first one that runs, if any of them is shown.
+pub(super) fn before(items: &Items, steps: &Range<usize>) -> Option<Range<usize>> {
+    let runs = |n: &usize| {
+        matches!(
+            items[*n],
+            Item::Step {
+                state: StepState::Running,
+                ..
+            }
+        )
+    };
+    let end = steps.clone().find(runs).unwrap_or(steps.end);
+    let shown = |n: usize| is_step(&items[n]) && !script::is_hidden(items, n);
+    (steps.start..end).any(shown).then_some(steps.start..end)
+}
+
 /// Opens a group and folds it. If one call is all that there is in it and the line says what that is for,
 /// what it ran and printed opens with it.
 pub(super) fn turns(s: &mut Screen, slot: Slot, first: u64, steps: &Range<usize>) {
@@ -105,18 +121,14 @@ pub(super) fn turns(s: &mut Screen, slot: Slot, first: u64, steps: &Range<usize>
 /// How much of the line its arrow takes.
 const ARROW: f32 = 4.0 + 2.0 + 16.0;
 
-/// `wide` is how wide the conversation is.
-pub(super) fn fold(
-    on: &Ground,
-    chat: &Chat,
-    first: u64,
-    steps: Range<usize>,
-    open: bool,
-    touch: bool,
-    wide: f32,
-) -> El {
+/// `wide` is how wide the conversation is. While the turn may still add to the group, its words change without a
+/// jump, unless all is to stand `still`.
+pub(super) fn fold(on: &Ground, chat: &Chat, group: &Group, touch: bool, wide: f32, still: bool) -> El {
     let slot = chat.slot;
-    let label = label::group(on.lang, chat, steps.clone());
+    let (steps, first, open) = (group.steps.clone(), group.first, group.open);
+    let label = label::group(on.lang, chat, group.told.clone());
+    let grows = !still && chat.works() && steps.start >= chat.items.turn();
+    let arrow = arrow(on, open, touch).ml(2.0);
     row()
         .key(format!("tools-{first}"))
         .role("button")
@@ -131,6 +143,10 @@ pub(super) fn fold(
         .items_center()
         .radius(look::radius::SMALL)
         .on_press(move |s: &mut Screen| turns(s, slot, first, &steps))
-        .child(label.draw(on, wide - ARROW))
-        .child(arrow(on, open, touch).ml(2.0))
+        .child(label.draw(on, wide - ARROW, grows))
+        .child(if grows {
+            arrow.key("arrow").ml(2.0 - label::EDGE).animated_changes()
+        } else {
+            arrow
+        })
 }

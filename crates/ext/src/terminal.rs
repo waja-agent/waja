@@ -27,6 +27,8 @@ use crate::{agent, chat, gate, input};
 
 /// How long a background command is followed, so one that ends or fails at once is answered at once.
 pub const GRACE: Duration = Duration::from_secs(1);
+/// The longest that a call may ask to stay, in seconds. A call of Code Mode ends after 600.
+const STAY: i64 = 540;
 /// Characters of a command in the list of sessions.
 pub const SHOWN: usize = 100;
 /// The head of that list.
@@ -57,6 +59,8 @@ pub(crate) struct Session {
     storage_scan: Cell<bool>,
     /// Whether the agent was promised a message when what runs here ends.
     pub(crate) background: Cell<bool>,
+    /// Whether a call that waited has handed over something of what runs here.
+    looked: Cell<bool>,
     pub(crate) job_id: RefCell<String>,
     /// What was last run here, and when it started.
     command: RefCell<String>,
@@ -141,6 +145,7 @@ pub fn parameters() -> Value {
             "reset": {"type": "boolean", "description": "End session and all in it first"},
             "session": {"type": "integer", "description": "Session number, default 0; other number is other shell"},
             "background": {"type": "boolean", "description": "Run command in background, or move running session to background without command"},
+            "wait_seconds": {"type": "integer", "minimum": 1, "maximum": STAY, "description": "Stay until command, or what runs in session, has ended, at most this long. Set it for a job of minutes. The first long wait comes back once after 60 with what was printed so far"},
         },
     })
 }
@@ -165,9 +170,18 @@ fn folder_local(app: &App, args: &Settings) -> Option<PathBuf> {
         .ok()
         .and_then(|number| state.sessions.borrow().get(&number).cloned());
     match found {
-        Some(session) if !flag(args, "reset") && session.shell.exited().is_none() => session.shell.folder(),
+        Some(session) if !flag(args, "reset") => place(app, &session),
         _ => Some(app.cwd()),
     }
+}
+/// The folder that the next command or input of a session is for. An idle shell whose folder is gone goes
+/// back to the app's with its next command, see [`call`]. Of a program in such a folder nobody can tell.
+fn place(app: &App, session: &Session) -> Option<PathBuf> {
+    let shell = &session.shell;
+    if shell.exited().is_some() {
+        return Some(app.cwd());
+    }
+    shell.folder().or_else(|| (!shell.busy()).then(|| app.cwd()))
 }
 
 /// The sessions, by number.
@@ -183,13 +197,6 @@ pub(crate) fn sessions(app: &App) -> Vec<(i64, Rc<Session>)> {
 /// The timers of a command or input.
 pub(crate) fn run_times(app: &App) -> Timers {
     app.state::<State>().times.get().0
-}
-
-/// A chat can send a wait or input instead of a command while a previous
-/// call is outstanding, even if its process exited between model requests.
-pub fn can_wait(app: &App) -> bool {
-    sessions(app).iter().any(|(_, session)| session.result_due())
-        || host::sessions(app).iter().any(|s| s.waiting || s.background)
 }
 
 /// The sessions in which a command runs.
@@ -336,6 +343,19 @@ pub(crate) fn number(args: &Settings) -> Result<i64> {
         .map_err(|_| Error::Runtime(format!("Invalid session number '{text}'")))
 }
 
+/// How long the call asked to stay with what runs, however silent that is.
+fn stay(args: &Settings) -> Result<Option<f64>> {
+    let Some(value) = args.get("wait_seconds").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    match text_of(value).trim().parse::<i64>() {
+        Ok(seconds) if (1..=STAY).contains(&seconds) => Ok(Some(seconds as f64)),
+        _ => Err(Error::Runtime(format!(
+            "wait_seconds is a whole number from 1 to {STAY}"
+        ))),
+    }
+}
+
 fn run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
     Box::pin(terminal(app, args, false))
 }
@@ -362,6 +382,7 @@ fn create(app: &App, folder: PathBuf, policy: String) -> Result<Session> {
         job_id: RefCell::new(String::new()),
         command: RefCell::new(String::new()),
         since: Cell::new(Instant::now()),
+        looked: Cell::default(),
         policy,
     })
 }
@@ -388,12 +409,14 @@ pub(crate) async fn job_command(app: &App, args: Settings) -> Result<ToolResult>
         between: 600.0,
         total: 600.0,
         dialog: 600.0,
+        look: f64::INFINITY,
     };
     set_times(app, timers, timers);
     terminal(app, args, false).await
 }
 async fn terminal(app: &App, args: Settings, hosted: bool) -> Result<ToolResult> {
     let number = number(&args)?;
+    stay(&args)?; // before anything runs
     let reset = flag(&args, "reset");
     let background = flag(&args, "background");
     let (command, input) = (string(&args, "command"), string(&args, "input"));
@@ -471,7 +494,7 @@ async fn terminal(app: &App, args: Settings, hosted: bool) -> Result<ToolResult>
         ));
     }
     if hosted && result.ok.is_none() && session.background.get() {
-        result.text.push_str(&format!("\n[Terminal session {number} started. Report the launch now. For a later status check use tools.terminal({{session:{number}}}). No Code Mode job ID or read_output ID was issued.]"));
+        result.text.push_str(&format!("\n[Terminal session {number} started. Report the launch now. To wait for its end use tools.terminal({{session:{number}, wait_seconds:{STAY}}}), not repeated checks. It comes back once early with what was printed: end a job that goes wrong. No Code Mode job ID or read_output ID was issued.]"));
     }
     // The connected client owns output storage and the read_output ID.
     if !hosted && tools::step().is_none() {
@@ -491,7 +514,11 @@ async fn call(
 ) -> Result<ToolResult> {
     let reset = flag(args, "reset");
     let background = flag(args, "background");
-    let (run, wait) = app.state::<State>().times.get();
+    let times = app.state::<State>().times.get();
+    // Only a call that asks to stay long is shown early what there is.
+    let never = f64::INFINITY;
+    let run = Timers { look: never, ..times.0 };
+    let wait = Timers { look: never, ..times.1 };
     let shell = &session.shell;
     if !session.started.get() {
         if follow(shell, run, cancel).await.is_none() {
@@ -507,13 +534,21 @@ async fn call(
         return Ok(ToolResult::skipped(STILL));
     }
     if (!command.is_empty() || !input.is_empty())
-        && let Some(moved) = gate::moved(shell.folder())
+        && let Some(moved) = gate::moved(place(app, session))
     {
         return Ok(ToolResult::blocked(moved));
     }
+    let mut home = None;
     if !command.is_empty() {
         let info = JOB_INFO.try_with(Clone::clone).ok();
-        shell.run_tracked(&command, info.as_ref().map(|(id, path)| (id.as_str(), path.as_path())))?;
+        let mut script = command.clone();
+        if shell.folder().is_none() {
+            let cwd = app.cwd().to_string_lossy().into_owned();
+            // on the line of the command, so that an error still names the right line of it
+            script = format!("builtin cd -- {} || return; {command}", checkpoint::quoted(&cwd));
+            home = Some(cwd);
+        }
+        shell.run_tracked(&script, info.as_ref().map(|(id, path)| (id.as_str(), path.as_path())))?;
         session.job_id.replace(waja_util::id::random_hex(8));
         session.storage_scan.set(flag(args, STORAGE_SCAN));
     } else if !input.is_empty() {
@@ -528,6 +563,7 @@ async fn call(
         shell.set_busy();
         *session.command.borrow_mut() = if command.is_empty() { input.to_string() } else { command };
         session.since.set(Instant::now());
+        session.looked.set(false);
     }
     session
         .background
@@ -539,9 +575,23 @@ async fn call(
             Err(_) => Some(result(MOVED, None)),
         }
     } else {
-        follow(shell, if given { run } else { wait }, cancel)
-            .await
-            .map(|f| told(session, f))
+        let usual = if given { run } else { wait };
+        // At a question that nobody has answered, a long wait would only hold up the answer.
+        let timers = match stay(args)?.filter(|_| given || !session.dialog.get()) {
+            // A job that goes wrong often says so early. Whoever waits to its end reads that minutes later.
+            Some(seconds) => Timers {
+                first: seconds,
+                between: seconds,
+                total: seconds,
+                look: match session.looked.replace(true) {
+                    true => never,
+                    false => times.0.look,
+                },
+                ..usual
+            },
+            None => usual,
+        };
+        follow(shell, timers, cancel).await.map(|f| told(session, f))
     };
     let ended = match followed {
         Some(result) => Ok(result),
@@ -554,7 +604,15 @@ async fn call(
     let open = ended.as_ref().is_ok_and(|result| result.ok.is_none());
     session.waiting.set(open && !session.background.get());
     session.background.set(open && session.background.get());
-    ended
+    ended.map(|mut result| {
+        if let Some(cwd) = home {
+            result.text = format!(
+                "[The folder of this session is gone, so this ran in {cwd}.]\n{}",
+                result.text
+            );
+        }
+        result
+    })
 }
 
 /// The user interrupted the turn: Ctrl+C for all that runs, and its output so far is kept.

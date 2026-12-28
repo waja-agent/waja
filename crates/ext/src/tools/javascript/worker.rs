@@ -39,7 +39,7 @@ pub(in crate::tools) async fn dispatch(app: &App, name: &str, args: &Settings) -
         }
         "fetch" => {}
         "websearch" => integrations::admit_elsewhere(app, name, args)?,
-        "mcp" if !integrations::pooled(app, args)? => integrations::admit_elsewhere(app, name, args)?,
+        "mcp" if !integrations::stays(app, args)? => integrations::admit_elsewhere(app, name, args)?,
         _ => return Ok(None),
     }
     let request = serde_json::to_string(&Request {
@@ -156,6 +156,7 @@ pub async fn serve(root: &App) -> Result<()> {
         app.set_env(&name, Some(&value))
     }
     llm::set_transport(&app, llm::transport(root)?);
+    llm::set_web_transport(&app, llm::web_transport(root)?);
     let _guard = receipt.claim_for(&app, Some(&input))?;
     if receipt.tool == "fetch" {
         receipt.prepare_fetch(&app, &mut args)?;

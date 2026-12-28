@@ -21,7 +21,7 @@ fn told(pid: Pid) -> Option<PathBuf> {
 #[allow(unsafe_code)]
 fn told(pid: Pid) -> Option<PathBuf> {
     use std::ffi::{CStr, OsStr, c_int, c_void};
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 
     /// `PROC_PIDVNODEPATHINFO`: the current folder and the root of a process.
     const FOLDERS: c_int = 9;
@@ -29,6 +29,8 @@ fn told(pid: Pid) -> Option<PathBuf> {
     /// bytes that describe it and 1024 (`MAXPATHLEN`) for its path, which ends in a zero.
     const SIZE: usize = 2 * (PATH + 1024);
     const PATH: usize = 152;
+    /// Where the number of the folder in its file system is, `vst_ino` of `struct vinfo_stat`.
+    const INODE: std::ops::Range<usize> = 8..16;
 
     // SAFETY: this is the declaration of `libproc.h`, unchanged since macOS 10.5.
     unsafe extern "C" {
@@ -51,5 +53,8 @@ fn told(pid: Pid) -> Option<PathBuf> {
         return None;
     }
     let path = CStr::from_bytes_until_nul(&answer[PATH..PATH + 1024]).ok()?;
-    Some(OsStr::from_bytes(path.to_bytes()).into())
+    let path = PathBuf::from(OsStr::from_bytes(path.to_bytes()));
+    // the path of a folder that is gone is told too, and another one may be there by now
+    let inode = u64::from_ne_bytes(answer[INODE].try_into().ok()?);
+    (std::fs::metadata(&path).ok()?.ino() == inode).then_some(path)
 }

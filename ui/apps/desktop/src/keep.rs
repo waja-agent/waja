@@ -1,6 +1,7 @@
 //! What the app keeps from one start to the next: the settings of the user and the place of the window.
 //! No key and no text of the user is among it.
 
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -112,6 +113,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
         },
         folder: own.unwrap_or(folder).into(),
         compact_at: waja_protocol::Compose::percent(&all["compactAt"]),
+        efforts: efforts(&all["efforts"]),
         background: background(&all["background"]),
         every: all["every"] == true,
         allow_all_full_access: all["allowAllFullAccess"] == true,
@@ -260,6 +262,15 @@ fn is_there(folder: &str) -> bool {
     looks.is_err() || there.recv_timeout(LOOK).unwrap_or(true)
 }
 
+/// How hard each model is to think. What is none of the levels that can be chosen is left out.
+fn efforts(all: &Value) -> BTreeMap<String, String> {
+    let known = |effort: &&str| waja_app::shell::EFFORTS.contains(effort);
+    let pairs = all.as_object().into_iter().flatten();
+    pairs
+        .filter_map(|(model, effort)| Some((model.clone(), effort.as_str().filter(known)?.to_string())))
+        .collect()
+}
+
 /// Puts it into the file, whole or not at all. Only the user can read it. A file that was not read and is still
 /// there is never written over.
 pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
@@ -275,6 +286,7 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
         knows_apps,
         permissions,
         compact_at,
+        efforts,
         background,
         made,
         language,
@@ -294,6 +306,9 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     }
     if let Some(percent) = compact_at {
         all["compactAt"] = json!(percent);
+    }
+    if !efforts.is_empty() {
+        all["efforts"] = json!(efforts);
     }
     if background != Background::default() {
         let Background { leave, told, keeper } = background;

@@ -3,6 +3,7 @@ mod child;
 mod diff;
 mod fs;
 mod hash;
+mod html;
 mod id;
 mod lock;
 mod remote;

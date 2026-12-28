@@ -6,6 +6,7 @@ pub mod decode;
 pub mod error;
 pub mod gemini;
 pub mod http;
+pub mod public;
 pub mod responses;
 pub mod sse;
 pub mod transport;

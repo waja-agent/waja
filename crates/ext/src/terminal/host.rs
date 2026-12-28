@@ -458,7 +458,8 @@ impl Owner {
             next.background = session.background.get();
             next.waiting = session.waiting.get() || self.unclaimed.is_some();
             next.job = session.job_id.borrow().clone();
-            next.folder = sh.folder().or_else(|| Some(app.cwd()));
+            // as `execute` looks at it, which holds the two against each other
+            next.folder = super::place(app, session).map(|p| p.canonicalize().unwrap_or(p));
             if drain
                 && !sh.busy()
                 && sh.exited().is_none()
@@ -526,7 +527,9 @@ impl Owner {
         }
         let n = self.state.number;
         let session = app.state::<State>().sessions.borrow().get(&n).cloned();
-        if !reset {
+        // A wait runs nothing, and what it waits for may go to another folder or end at any moment.
+        let given = |name: &str| !string(&req.args, name).is_empty();
+        if !reset && (given("command") || given("input")) {
             let now = if fresh || session.is_none() {
                 self.state.folder.clone()
             } else {

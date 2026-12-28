@@ -554,11 +554,13 @@ impl Chat {
         self.copied = false;
     }
 
+    /// `effort` is how hard the model thinks if nothing was chosen here.
     pub(crate) fn say_with(
         &mut self,
         mut text: String,
         voice: Option<Vec<waja_protocol::Hint>>,
         context_window: Option<u64>,
+        effort: Option<String>,
         way: &mut Way,
     ) {
         let compose = if self.from == From::Window {
@@ -567,7 +569,7 @@ impl Chat {
                 compact_at: way.compact_at,
                 context_window,
                 mode: self.compose.mode,
-                inference: self.compose.inference.clone(),
+                inference: self.asks_of(effort),
                 // Voice is a separate message. Leave the typed draft and its files together.
                 files: if voice.is_some() {
                     Vec::new()
@@ -626,13 +628,20 @@ impl Chat {
         }
     }
 
-    pub(crate) fn compact(&mut self, context_window: Option<u64>, way: &mut Way) {
+    /// What was picked here for the model, and `effort` where that says nothing of it.
+    fn asks_of(&self, effort: Option<String>) -> waja_protocol::Inference {
+        let mut inference = self.compose.inference.clone();
+        inference.effort = inference.effort.or(effort);
+        inference
+    }
+
+    pub(crate) fn compact(&mut self, context_window: Option<u64>, effort: Option<String>, way: &mut Way) {
         self.turns_to(way.now);
         self.trouble = None;
         self.queue(
             ToWaja::Compact {
                 context_window,
-                inference: self.compose.inference.clone(),
+                inference: self.asks_of(effort),
             },
             way,
         );

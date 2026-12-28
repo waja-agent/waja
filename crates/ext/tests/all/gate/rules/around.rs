@@ -415,6 +415,7 @@ fn lines_typed_one_by_one_are_one_command() {
             between: 1.0,
             total: 2.0,
             dialog: 0.2,
+            look: 60.0,
         };
         waja_ext::terminal::set_times(&t.app, short, short);
         for line in &lines {

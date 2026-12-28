@@ -23,6 +23,7 @@ mod modern;
 pub(crate) mod oauth;
 pub use rpc::{McpPool, pool_host};
 pub(crate) mod rpc;
+mod web;
 use rpc::invoke;
 pub(super) use rpc::setup;
 const LIMIT: usize = 2 * 1024 * 1024;
@@ -386,15 +387,28 @@ pub(super) fn available(app: &App, name: &str) -> Result<bool> {
         !engines(app, &cfg).is_empty()
     })
 }
+/// What the config says that a server is for, in one line.
+fn about(server: &Value) -> Option<String> {
+    let words: Vec<&str> = server["description"].as_str()?.split_whitespace().collect();
+    Some(words.join(" ").chars().take(256).collect()).filter(|text: &String| !text.is_empty())
+}
+/// The servers of these names, one per line, each with what it is for.
+pub(crate) fn abouts<'a>(app: &App, names: impl Iterator<Item = &'a String>) -> Result<Vec<String>> {
+    let cfg = registry(app)?;
+    let line = |name: &String| match about(&cfg["mcp"][name]) {
+        Some(text) => format!("{name}: {text}"),
+        None => name.clone(),
+    };
+    Ok(names.map(line).collect())
+}
 pub(super) fn describe(app: &App, t: &mut Tool) -> Result<()> {
     let cfg = registry(app)?;
     if t.name == "mcp" {
         let list = servers(app, &cfg);
         t.parameters["properties"]["server"]["enum"] = json!(list.keys().collect::<Vec<_>>());
         for (name, s) in list {
-            if let Some(h) = s["description"].as_str() {
-                t.description
-                    .push_str(&format!("\n{name}: {}", h.chars().take(256).collect::<String>()));
+            if let Some(h) = about(s) {
+                t.description.push_str(&format!("\n{name}: {h}"));
             }
         }
     } else {
@@ -448,10 +462,17 @@ pub(crate) fn commands(app: &App) -> Result<BTreeMap<String, (String, String)>> 
     Ok(out)
 }
 
-pub(super) fn pooled(app: &App, args: &Settings) -> Result<bool> {
+/// Whether a server is asked from the process of the chat, and not from one that is there for the call alone. That
+/// goes for those that are shared, and for those that run on this computer: a browser is what it was at the last
+/// call, and one that is started anew for each has lost its page.
+pub(super) fn stays(app: &App, args: &Settings) -> Result<bool> {
     let cfg = registry(app)?;
-    let server = required(args, "server")?;
-    Ok(rpc::pool_host::enabled(app) && rpc::shareable(&cfg["mcp"][server]))
+    let spec = &cfg["mcp"][required(args, "server")?];
+    Ok(rpc::kept(spec) || rpc::pool_host::enabled(app) && rpc::shareable(spec))
+}
+/// Whether a server runs for as long as the chat is open, and ends with it.
+pub(super) fn kept(app: &App, server: &str) -> Result<bool> {
+    Ok(rpc::kept(&registry(app)?["mcp"][server]))
 }
 pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
     let server = required(&args, "server")?;
@@ -581,20 +602,22 @@ pub(super) async fn search(app: &App, args: Settings) -> Result<ToolResult> {
 pub(super) fn names(app: &App) -> Result<Vec<String>> {
     namespaces(app, true)
 }
+/// The origins that the user has set up for `fetch`. Any request may go there, also in the own network. A page
+/// elsewhere is only read, see [`web`].
+pub(crate) fn fetches(app: &App) -> Result<Vec<String>> {
+    let origins = &registry(app)?["code_mode"]["fetch_origins"];
+    let origins = origins.as_array().into_iter().flatten();
+    Ok(origins.filter_map(Value::as_str).map(str::to_owned).collect())
+}
 pub(super) async fn fetch(app: &App, args: Settings) -> Result<ToolResult> {
     let url = required(&args, "url")?;
-    if !endpoint(url) {
-        return Err(err("Only HTTPS or loopback URLs are allowed"));
-    }
-    let dest = reqwest::Url::parse(url).map_err(|_| err("Invalid URL"))?;
-    let cfg = registry(app)?;
-    let origin = dest.origin().ascii_serialization();
-    if !cfg["code_mode"]["fetch_origins"]
-        .as_array()
-        .is_some_and(|a| a.contains(&json!(origin)))
-    {
-        return Err(err("URL origin not enabled in personal code_mode.fetch_origins"));
-    }
+    let own = fetches(app)?;
+    let dest = reqwest::Url::parse(url)
+        .ok()
+        .filter(|dest| endpoint(url) && own.contains(&dest.origin().ascii_serialization()));
+    let Some(dest) = dest else {
+        return web::read(app, &args).await;
+    };
     let method = args
         .get("method")
         .and_then(Value::as_str)
@@ -612,7 +635,6 @@ pub(super) async fn fetch(app: &App, args: Settings) -> Result<ToolResult> {
         body: args.get("body").and_then(Value::as_str).map(|s| s.as_bytes().to_vec()),
         timeout: WAIT,
     };
-    let cancel = kernel::cancel(app);
     let send = async {
         let transport = llm::transport(app)?;
         super::receipt::pending(true);
@@ -633,11 +655,23 @@ pub(super) async fn fetch(app: &App, args: Settings) -> Result<ToolResult> {
             }
         }
         super::receipt::pending(false);
-        let text = String::from_utf8(bytes).map_err(|_| err("Expected UTF-8 body"))?;
+        let mut text = String::from_utf8(bytes).map_err(|_| err("Expected UTF-8 body"))?;
+        if matches!(args.get("format").and_then(Value::as_str), Some("text" | "markdown")) {
+            text = waja_util::html::text(&text, LIMIT, |to| Some(dest.join(to).ok()?.into()));
+            if text.len() > LIMIT {
+                return Err(err("Fetch result too large"));
+            }
+        }
         Ok(ToolResult::text(
             json!({"status":response.status,"body":text}).to_string(),
         ))
     };
+    in_time(app, send).await
+}
+
+/// What a request brings, unless the user stops it or it takes too long.
+async fn in_time<T>(app: &App, send: impl Future<Output = Result<T>>) -> Result<T> {
+    let cancel = kernel::cancel(app);
     tokio::select! {
         _=cancel.cancelled()=>Err(Error::Interrupted{partial:None}),
         r=tokio::time::timeout(WAIT,send)=>r.map_err(|_|err("Fetch timed out"))?
@@ -699,6 +733,17 @@ pub(crate) fn versions(app: &App, names: &[String]) -> Result<BTreeMap<String, S
 #[cfg(test)]
 mod defaults_tests {
     use super::*;
+    /// The programs set the way to the model, and that one reaches everything.
+    #[test]
+    fn the_way_to_the_model_is_not_the_way_to_the_web() {
+        use std::rc::Rc;
+        use waja_core::testing::World;
+        let app = App::new(World::new().boot());
+        llm::set_transport(&app, Rc::new(waja_ai::ReqwestTransport::new().unwrap()));
+        let web = llm::web_transport(&app).unwrap();
+        assert!(!Rc::ptr_eq(&web, &llm::transport(&app).unwrap()));
+        assert!(Rc::ptr_eq(&web, &llm::web_transport(&app).unwrap()));
+    }
     #[test]
     fn a_list_is_a_read_and_nothing_beside_it() {
         use waja_core::{boot, testing::World};

@@ -11,6 +11,7 @@ mod inspect;
 pub mod jobs;
 mod media;
 pub(crate) mod profile;
+mod repeats;
 pub mod roles;
 pub mod sent;
 mod steps;
@@ -527,6 +528,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
     let mut cuts = 0;
     let mut retry_overflow = false;
     let mut unfinished = unfinished::Row::default();
+    let mut repeats = repeats::Repeats::default();
     let mut format = structured::Format::current(app)?;
     let mut steps = steps::Steps::current(app)?;
     loop {
@@ -548,7 +550,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             format.prepare(&mut schemas, &mut guidance);
         }
         let reminder = goal.as_ref().map(|g| g.reminder(app)).transpose()?;
-        let nudges = [unfinished.nudge(), steps.nudge(format.is_some())];
+        let nudges = [unfinished.nudge(), repeats.nudge(), steps.nudge(format.is_some())];
         let nudges = nudges.into_iter().flatten().map(str::to_owned);
         let reminder = reminder
             .into_iter()
@@ -723,6 +725,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         let mut exit = None;
         let mut unkept = None;
         let mut steps_ended = Vec::with_capacity(calls.len());
+        let mut brought = Vec::with_capacity(calls.len());
         for (call, (ran, recorded)) in calls.iter().zip(results) {
             steps_ended.push(recorded);
             let kept = match ran {
@@ -736,10 +739,12 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                     text
                 }
             };
+            brought.push(kept.clone());
             if let Err(error) = keep_result(app, result(call, kept)) {
                 unkept.get_or_insert(error);
             }
         }
+        repeats.observe(&answer, &calls, &brought);
         if let Some(code) = exit {
             return Err(Error::Exit(code));
         }
@@ -759,8 +764,9 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         let joined = join_inputs(app, !calls.is_empty()).await?;
         if joined {
             unfinished = unfinished::Row::default();
+            repeats = repeats::Repeats::default();
             steps.restart();
-        } else if let Some(error) = unfinished.failure() {
+        } else if let Some(error) = unfinished.failure().or_else(|| repeats.failure()) {
             return Err(error);
         } else if calls.is_empty() && unfinished.nudge().is_none() {
             return Ok(());

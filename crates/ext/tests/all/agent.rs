@@ -641,7 +641,9 @@ fn a_call_in_the_last_step_does_not_run_and_the_turn_says_why_it_stopped() {
 
 #[test]
 fn a_turn_without_a_limit_is_never_told_of_a_last_step() {
-    let mut replies: Vec<Reply> = (0..12).map(|n| shouting(&format!("c{n}"))).collect();
+    // each says something else: a model that repeats itself is stopped for that
+    let shout = |n: u32| chat_tool_calls(&[(&format!("c{n}"), "shout", &json!({"text": n.to_string()}).to_string())]);
+    let mut replies: Vec<Reply> = (0..12).map(shout).collect();
     replies.push(chat_text("ok"));
     let t = start(replies, json!({}), Some(with_shout));
     assert_eq!(run(answer(&t.app, "go")), Outcome::Done);

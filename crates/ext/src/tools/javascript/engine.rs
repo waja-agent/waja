@@ -61,8 +61,8 @@ fn request(tx: &Sender, calls: Vec<Value>) -> Result<Vec<Value>> {
 }
 
 /// How long a program may compute in one stretch. That is the time of its thread and not that of the
-/// clock, or a busy computer would stop programs that do no harm. A program cannot wait by itself: it
-/// has no timers, and the time in which it waits for an answer of Waja is not its own.
+/// clock, or a busy computer would stop programs that do no harm. A program cannot wait by itself: its
+/// timers ask Waja, and the time in which it waits for an answer of Waja is not its own.
 const STRETCH: Duration = Duration::from_secs(2);
 
 struct Interpreter {
@@ -136,7 +136,8 @@ impl Interpreter {
             return Err(err(failure));
         }
         let requests = output["requests"].as_array().ok_or_else(|| err("Invalid tool queue"))?;
-        if output["done"] == true && !requests.is_empty() {
+        // a limit that was not reached is of no use once the program is over
+        if output["done"] == true && !requests.iter().all(session::is_sleep) {
             return Err(err("Await all tool calls before returning"));
         }
         if output["done"] != true && requests.is_empty() {
@@ -244,10 +245,8 @@ mod tests {
         let begun = Instant::now();
         assert!(run("for (;;) {}").is_err());
         assert!(begun.elapsed() >= Duration::from_secs(2));
-        // Nor can it wait without computing, where the limit would never come.
-        for code in ["Atomics", "setTimeout(() => {}, 1)"] {
-            let told = run(code).unwrap_err().to_string();
-            assert!(told.contains("Unknown identifier"), "{told}");
-        }
+        // Nor can it wait by itself, where the limit would never come: to wait it asks Waja.
+        let told = run("Atomics").unwrap_err().to_string();
+        assert!(told.contains("Unknown identifier"), "{told}");
     }
 }

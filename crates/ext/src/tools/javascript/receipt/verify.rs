@@ -70,6 +70,10 @@ impl Receipt {
                 return Ok(None);
             }
             if rule.is_null() {
+                // it ended with the chat, so there is none left that could be asked how the call went
+                if integrations::kept(app, &server)? {
+                    return Ok(None);
+                }
                 auto = true;
                 (
                     json!({"tool":"mcp","args":{"method":"tools/list","server":server}}),

@@ -261,6 +261,7 @@ impl Window {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             compact_at: None,
+            efforts: Default::default(),
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
@@ -371,11 +372,16 @@ impl Window {
     }
 
     pub fn says(&mut self, slot: Slot, lines: &str) {
+        self.hears(slot, lines);
+        self.settle();
+    }
+
+    /// As [`says`](Self::says), and no time has passed since.
+    pub fn hears(&mut self, slot: Slot, lines: &str) {
         for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
             let what = Incoming::Message(decode_from(line).unwrap_or_else(|e| panic!("{line}: {e}")));
             self.on(Event::Incoming { slot, what });
         }
-        self.settle();
     }
 
     pub fn gone(&mut self, slot: Slot, said: Option<&str>) {
@@ -1103,6 +1109,84 @@ fn a_command_is_told_by_what_it_is_for() {
         );
     }
     assert!(!w.says_it("sort a.log"), "each of several opens by itself");
+}
+
+/// Each call that began took the head of its group away and put it back, and the plan below it jumped.
+#[test]
+fn the_head_of_a_group_stays_while_its_next_step_runs() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    let step = |id: u32, about: &str| {
+        format!(r#"{{"step":{{"id":{id},"state":"running","tool":"terminal","text":"make","about":"{about}"}}}}"#)
+    };
+    let ends = |id: u32| format!(r#"{{"step":{{"id":{id},"state":"ok","output":"made"}}}}"#);
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"todo","text":"todo","plan":{"title":"Do it","items":[{"text":"one","status":"in_progress"}]}}}
+           {"step":{"id":1,"state":"ok","output":""}}"#,
+    );
+    w.says(slot, &step(2, "Open the first page"));
+    w.says(slot, &ends(2));
+    let head = |w: &Window| {
+        let all = w.all().into_iter();
+        let mut heads = all.filter(|e| e.role == "button" && e.key.as_ref().is_some_and(|k| k.starts_with("tools-")));
+        let head = heads.next().unwrap_or_else(|| panic!("no head: {:?}", w.texts()));
+        assert!(heads.next().is_none(), "one line stands for the group");
+        (head.accessible_name.unwrap(), head.rect[1])
+    };
+    let (name, top) = head(&w);
+    let plan = w.place("Do it")[1];
+    assert_eq!(name, "Open the first page");
+    for (id, about, done) in [
+        (3, "Read the second page", "Open the first page"),
+        (4, "Read the third page", "Read the second page · 1 more step"),
+    ] {
+        // it is told by the last line, and by the head once it is done
+        w.says(slot, &step(id, about));
+        assert_eq!(head(&w), (done.to_string(), top));
+        assert_eq!(w.place("Do it")[1], plan, "{about}");
+        assert!(w.place(about)[1] > plan, "{about}");
+        w.says(slot, &ends(id));
+        assert_eq!(w.place("Do it")[1], plan, "{about} is done");
+    }
+    assert_eq!(head(&w), ("Read the third page · 2 more steps".to_string(), top));
+    // an open group keeps its rows below its head
+    w.button("Read the third page · 2 more steps");
+    w.says(slot, &step(5, "Read the last page"));
+    let row = w.place("Read the last page")[1];
+    assert!(row > top && row < w.place("Do it")[1], "{:?}", w.texts());
+}
+
+/// What is the same before and after stands still, and what is new comes in softly instead of all at once.
+#[test]
+fn the_head_of_a_group_changes_without_a_jump() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    let step = |id: u32, about: &str| {
+        format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"terminal","text":"make","about":"{about}"}}}}
+               {{"step":{{"id":{id},"state":"ok","output":"made"}}}}"#
+        )
+    };
+    w.says(slot, &step(1, "One"));
+    w.says(slot, &step(2, "Two"));
+    let more = |w: &Window| {
+        let all = w.all().into_iter();
+        let found = all.filter(|e| e.text.as_deref() == Some(" more step") || e.text.as_deref() == Some(" more steps"));
+        found.filter(|e| !e.exiting).map(|e| e.rect[0]).next().unwrap()
+    };
+    let from = more(&w);
+    // without the frames that `says` lets pass
+    w.hears(slot, &step(3, "A purpose with quite a few more words"));
+    w.frame();
+    let (mut last, mut frames) = (from, 0);
+    while w.rt.animating() && frames < 120 {
+        w.frame();
+        let now = more(&w);
+        assert!(now - last < 60.0, "it glides: {last} to {now}");
+        (last, frames) = (now, frames + 1);
+    }
+    assert!(last > from + 100.0 && frames > 5, "{from} to {last} in {frames} frames");
 }
 
 /// What a script calls stands in its place. The words for what it is all for are those of the script.
@@ -5752,7 +5836,11 @@ fn picker_selects_model_effort_and_fast_for_this_chat_only() {
     w.button("Opus 5.5 · เปลี่ยนโมเดล");
     w.press("switch", "Enable fast mode");
     assert_eq!(w.rt.state.shell.draft(None), "เก็บฉบับร่าง");
-    assert!(w.did().is_empty());
+    let did = w.did();
+    assert!(
+        matches!(&did[..], [Effect::Keep(settings)] if settings.efforts.values().eq(["high"])),
+        "only the effort is kept, for the next chat with this model"
+    );
     w.button(words::SEND);
     assert!(w.did().iter().any(|e| matches!(e,Effect::Send{message:ToWaja::Message{compose,..},..}
         if compose.inference.model.as_deref()==Some("claude-opus-5-5") && compose.inference.effort.as_deref()==Some("high") && compose.inference.fast)));
@@ -5765,6 +5853,56 @@ fn picker_selects_model_effort_and_fast_for_this_chat_only() {
     w.press("menuitem", "More models");
     w.press("menuitemcheckbox", "m5");
     assert!(w.has_button("m5 · เปลี่ยนโมเดล"));
+}
+
+#[test]
+fn a_new_chat_thinks_as_hard_as_was_last_chosen_for_its_model() {
+    let mut w = Window::new(WIDE, vec![]);
+    let kept = |w: &Window| w.rt.state.shell.settings().efforts.clone();
+    let fresh = |w: &mut Window| {
+        w.act(Action::NewChat {
+            from: From::Window,
+            cwd: None,
+        });
+        w.settle();
+    };
+    let sent = |w: &mut Window| {
+        w.types("งานใหม่");
+        w.button(words::SEND);
+        let mut efforts = w.did().into_iter().filter_map(|effect| match effect {
+            Effect::Send {
+                message: ToWaja::Message { compose, .. },
+                ..
+            } => Some(compose.inference.effort),
+            _ => None,
+        });
+        efforts.next_back().expect("a message")
+    };
+    w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.models(Ok(r#"{"models":["gpt-5","agilis-1"]}"#));
+    w.press("menuitem", "Effort");
+    w.press("menuitemcheckbox", "High");
+    assert_eq!(kept(&w).values().collect::<Vec<_>>(), ["high"]);
+    assert!(kept(&w).keys().all(|name| name.ends_with("/gpt-5")), "{:?}", kept(&w));
+    assert_eq!(sent(&mut w).as_deref(), Some("high"));
+
+    fresh(&mut w);
+    assert!(w.has_button("Effort · High"), "{:?}", w.texts());
+    assert_eq!(sent(&mut w).as_deref(), Some("high"));
+
+    fresh(&mut w);
+    w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.press("menuitemcheckbox", "Agilis 1");
+    assert!(!w.has_button("Effort · High"), "that is for the other model");
+    assert_eq!(sent(&mut w), None);
+
+    fresh(&mut w);
+    w.button("Effort · High");
+    w.press("menuitemcheckbox", "Auto");
+    assert!(kept(&w).is_empty());
+    assert!(!w.has_button("Effort · High"));
+    fresh(&mut w);
+    assert_eq!(sent(&mut w), None);
 }
 
 #[test]

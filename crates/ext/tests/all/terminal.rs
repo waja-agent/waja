@@ -34,6 +34,7 @@ const SHORT: Timers = Timers {
     between: 1.0,
     total: 2.0,
     dialog: 0.2,
+    look: 60.0,
 };
 
 /// Waja whose shells find their programs: the environment holds only what is set here.
@@ -128,7 +129,7 @@ fn user_messages(t: &T, request: usize) -> Vec<String> {
 }
 
 #[test]
-fn the_schema_is_the_original_one() {
+fn the_schema_is_the_original_one_with_a_time_to_wait() {
     let expected = json!({
         "type": "object",
         "properties": {
@@ -137,6 +138,7 @@ fn the_schema_is_the_original_one() {
             "reset": {"type": "boolean", "description": "End session and all in it first"},
             "session": {"type": "integer", "description": "Session number, default 0; other number is other shell"},
             "background": {"type": "boolean", "description": "Run command in background, or move running session to background without command"},
+            "wait_seconds": {"type": "integer", "minimum": 1, "maximum": 540, "description": "Stay until command, or what runs in session, has ended, at most this long. Set it for a job of minutes. The first long wait comes back once after 60 with what was printed so far"},
         },
     });
     let parameters = terminal::parameters();
@@ -286,23 +288,19 @@ fn waiting_after_a_silent_command_finishes_delivers_its_status_once() {
         ] {
             let wait = json!({"session":number});
             assert_eq!(text(&t, wait.clone()).await, NOTHING);
-            assert!(!terminal::can_wait(app));
             terminal::set_times(app, brief, SHORT);
             let marker = format!("พร้อม ready {number}");
             // no program is started: on a busy Mac bash now and then prints "child setpgid" when it does
             let command = format!("until [ -f '{marker}' ]; do :; done; {finish}");
             let (notice, state) = call(&t, json!({"session": number, "command": command})).await;
             assert_eq!(state, None, "{notice}");
-            assert!(terminal::can_wait(app));
             std::fs::write(app.cwd().join(marker), "").unwrap();
             until("command finishes between terminal calls", || {
                 !terminal::running(app).contains(&number)
             })
             .await;
             terminal::set_times(app, RUN, WAIT);
-            assert!(terminal::can_wait(app));
             let (output, state) = call(&t, wait.clone()).await;
-            assert!(!terminal::can_wait(app));
             assert_eq!(state, Some(ok), "{finish}: {output}");
             assert!(output.contains(message), "{finish}: {output}");
             assert_eq!(text(&t, wait.clone()).await, NOTHING);
@@ -310,6 +308,115 @@ fn waiting_after_a_silent_command_finishes_delivers_its_status_once() {
         }
     });
     chat::end(app).unwrap();
+}
+
+/// A silent job of minutes is one call. Without a time to wait each silence was a call of its own, and a model
+/// asked again and again.
+#[test]
+fn a_call_that_says_how_long_to_wait_stays_through_silence_until_the_end() {
+    let t = begin(Vec::new(), None);
+    let app = &t.app;
+    run(async {
+        let hasty = Timers {
+            first: 0.2,
+            between: 0.2,
+            total: 0.4,
+            dialog: 0.2,
+            look: 60.0,
+        };
+        assert_eq!(text(&t, json!({"session": 2})).await, NOTHING); // the first prompt is not timed
+        terminal::set_times(app, hasty, hasty);
+        let job = "echo begun; sleep 1; echo ended";
+        assert_eq!(
+            call(&t, json!({"command": job, "session": 2, "wait_seconds": 30})).await,
+            ("begun\nended".to_string(), Some(true))
+        );
+        // one that a call left running, and one in the background, are waited for by session alone
+        let left = text(&t, json!({"command": job, "session": 2})).await;
+        assert!(left.contains("wait_seconds=540"), "it says how: {left}");
+        assert_eq!(
+            call(&t, json!({"session": 2, "wait_seconds": 30})).await,
+            ("ended".to_string(), Some(true))
+        );
+        // it is not held longer than it said
+        let began = Instant::now();
+        let (notice, state) = call(&t, json!({"command": "sleep 20", "session": 2, "wait_seconds": 1})).await;
+        assert!(notice.contains("Still running after 1s"), "{notice}");
+        assert_eq!(state, None);
+        assert!(began.elapsed() < Duration::from_secs(10));
+        call(&t, json!({"session": 2, "reset": true})).await;
+        // a question goes back at once, and is not waited at
+        let ask = json!({"command": "read -p 'Continue? ' answer; echo got $answer", "session": 2, "wait_seconds": 30});
+        assert!(text(&t, ask).await.contains("It seems to wait for an answer"));
+        let again = tokio::time::timeout(
+            Duration::from_secs(10),
+            text(&t, json!({"session": 2, "wait_seconds": 30})),
+        );
+        assert!(again.await.is_ok(), "nobody else answers it");
+        assert_eq!(
+            text(&t, json!({"session": 2, "input": "yes", "wait_seconds": 30})).await,
+            "got yes"
+        );
+    });
+    chat::end(app).unwrap();
+}
+
+/// A model waited nine minutes for a script of its own that had said in its first line that it found nothing.
+#[test]
+fn a_long_wait_hands_over_once_what_was_printed_early() {
+    let t = begin(Vec::new(), None);
+    let app = &t.app;
+    run(async {
+        assert_eq!(text(&t, json!({"session": 2})).await, NOTHING); // the first prompt is not timed
+        terminal::set_times(app, Timers { look: 0.5, ..RUN }, WAIT);
+        let job = "echo first: null; until [ -f go ]; do sleep 0.05; done; echo ended";
+        let began = Instant::now();
+        let (early, state) = call(&t, json!({"command": job, "session": 2, "wait_seconds": 60})).await;
+        assert!(began.elapsed() < Duration::from_secs(20));
+        assert_eq!(state, None);
+        assert!(early.starts_with("first: null\n[Still running after 0.5s. "), "{early}");
+        assert!(
+            early.contains("reset=true") && early.contains("wait_seconds=540"),
+            "{early}"
+        );
+        // from then on it stays to the end
+        let (rest, _) = tokio::join!(call(&t, json!({"session": 2, "wait_seconds": 60})), async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            std::fs::write(app.cwd().join("go"), "").unwrap();
+        });
+        assert_eq!(rest, ("ended".to_string(), Some(true)));
+        // the next command is looked at anew, and there is nothing to see in silence
+        std::fs::remove_file(app.cwd().join("go")).unwrap();
+        let silent = "sleep 1.5; echo late";
+        assert_eq!(
+            call(&t, json!({"command": silent, "session": 2, "wait_seconds": 60})).await,
+            ("late".to_string(), Some(true))
+        );
+        // one that was begun in the background is looked at by the call that waits for it
+        call(&t, json!({"command": job, "session": 2, "background": true})).await;
+        let (early, state) = call(&t, json!({"session": 2, "wait_seconds": 60})).await;
+        assert_eq!(state, None);
+        assert!(early.starts_with("first: null\n[Still running after "), "{early}");
+        call(&t, json!({"session": 2, "reset": true})).await;
+    });
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn a_time_to_wait_is_held_to_its_limits() {
+    let t = begin(Vec::new(), None);
+    run(async {
+        for wrong in [json!(0), json!(541), json!(-1), json!(1.5)] {
+            let args = json!({"command": "touch ran", "wait_seconds": wrong});
+            let result = tools::invoke(&t.app, "terminal", object(args)).await;
+            assert!(
+                matches!(&result, Err(Error::Runtime(text)) if text.contains("1 to 540")),
+                "{wrong}"
+            );
+        }
+    });
+    assert!(!t.app.cwd().join("ran").exists());
+    chat::end(&t.app).unwrap();
 }
 
 #[test]
@@ -364,12 +471,14 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
             between: 1.0,
             total: 2.0,
             dialog: 1.0,
+            look: 60.0,
         };
         let patient = Timers {
             first: 1.0,
             between: 1.0,
             total: 0.1,
             dialog: 1.0,
+            look: 60.0,
         };
         terminal::set_times(app, quick, patient);
         call(&t, json!({"command": "sleep 10", "session": 9})).await;
@@ -648,6 +757,30 @@ fn the_shell_starts_in_the_working_directory_with_the_app_environment() {
         assert_eq!(found, format!("{}\n{id}", app.cwd().display()));
     });
     chat::end(app).unwrap();
+}
+
+/// A script removes the folder that it unpacked something in, and the shell is still in there.
+#[test]
+fn a_shell_whose_folder_is_gone_goes_on_in_the_working_directory() {
+    let t = begin(Vec::new(), None);
+    let cwd = t.app.cwd().canonicalize().unwrap();
+    run(async {
+        text(&t, json!({"command": "keep=pear; mkdir gone; cd gone"})).await;
+        text(&t, json!({"command": "rmdir ../gone"})).await;
+        let found = text(&t, json!({"command": "echo \"[$keep] $(pwd -P)\"; touch here"})).await;
+        assert!(found.ends_with(&format!("[pear] {}", cwd.display())), "{found}");
+        assert!(found.contains("The folder of this session is gone"), "{found}");
+        assert!(cwd.join("here").exists());
+        let found = text(&t, json!({"command": "pwd -P"})).await;
+        assert_eq!(found, cwd.to_string_lossy(), "it is told once");
+        // another folder in its place is not the one that the shell is in
+        text(&t, json!({"command": "mkdir gone; cd gone"})).await;
+        text(&t, json!({"command": "rmdir ../gone; mkdir ../gone"})).await;
+        let found = text(&t, json!({"command": "touch there && pwd -P"})).await;
+        assert!(found.contains("The folder of this session is gone"), "{found}");
+        assert!(cwd.join("there").exists(), "{found}");
+    });
+    chat::end(&t.app).unwrap();
 }
 
 #[test]

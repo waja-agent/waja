@@ -176,7 +176,7 @@ fn the_key_defaults_to_the_provider_name() {
     assert_eq!(providers["waja-go"].title, "Waja Go");
     assert_eq!(providers["test"].title, "test");
     assert_eq!(providers["test"].api, "chat");
-    assert_eq!(providers["litellm"].keep, ["thinking_blocks"]);
+    assert_eq!(providers["litellm"].keep, ["thinking_blocks", "reasoning_content"]);
     assert_eq!(providers["litellm"].cache, "cache_control");
     assert_eq!(providers["litellm"].placement.as_deref(), Some("first"));
     assert_eq!(providers["ollama"].key, "");

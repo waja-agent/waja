@@ -30,6 +30,37 @@ fn alias(tool: &str, key: &str) -> &'static str {
     }
 }
 
+/// The `timeout` that the shells of other agents take, which count it in milliseconds, as `wait_seconds`.
+fn stay(timeout: &Value, longest: i64) -> Result<Value> {
+    let given = match timeout {
+        Value::String(text) => text.trim().parse().ok(),
+        other => other.as_i64(),
+    };
+    let given = given
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Error::Runtime("Expected a number of milliseconds for terminal.timeout. Nothing ran.".into()))?;
+    let seconds = if given > longest {
+        given.div_euclid(1000).max(1)
+    } else {
+        given
+    };
+    Ok(seconds.min(longest).into())
+}
+
+/// The address that `open` of the browser was given as its `target`, moved to `text`. Done here, before
+/// the permission rules look at the call: they judge the address in `text`.
+fn address(args: &mut Settings) -> bool {
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
+    let target = text("target");
+    if text("action") != "open" || !text("text").is_empty() || !target.starts_with("http") {
+        return false;
+    }
+    let target = target.to_owned();
+    args.insert("text".into(), target.into());
+    args.insert("target".into(), 0.into());
+    true
+}
+
 pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
     let mut parsed = match raw {
         Value::Null => Value::Object(Settings::new()),
@@ -52,9 +83,12 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
     if !native && tool.name != "terminal" {
         let mut input = Value::Object(args);
         changed |= nested(&mut input, &tool.parameters);
-        let Value::Object(args) = input else {
+        let Value::Object(mut args) = input else {
             return Err(Error::Runtime("Expected an argument object".into()));
         };
+        if tool.name == "browser" {
+            changed |= address(&mut args);
+        }
         return Ok((args, changed));
     }
     let properties = &tool.parameters["properties"];
@@ -63,6 +97,14 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
         let canonical = alias(&tool.name, &key);
         if !canonical.is_empty() && properties.get(canonical).is_some() && properties.get(&key).is_none() {
             key = canonical.to_owned();
+            changed = true;
+        }
+        if tool.name == "terminal"
+            && matches!(key.as_str(), "timeout" | "timeout_ms")
+            && let Some(longest) = properties["wait_seconds"]["maximum"].as_i64()
+        {
+            value = stay(&value, longest)?;
+            key = "wait_seconds".into();
             changed = true;
         }
         let spec = &properties[&key];

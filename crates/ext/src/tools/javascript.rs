@@ -110,6 +110,14 @@ pub(super) fn capture(tool: &str, text: &str) {
     }
 }
 
+/// Gives a script the text of a public page. Everybody may read that, so only a key itself is held back, and not
+/// the words of a guide about keys.
+pub(super) fn capture_page(text: &str) {
+    if !store::holds_key(text) {
+        let _ = CAPTURE.try_with(|v| v.replace(Some(text.to_string())));
+    }
+}
+
 // Attach evidence from successful reads only. Never infer permission from
 // the proposed script, or disclose additional file contents to the classifier.
 fn provenance(record: &Record, content: &Value) -> Value {
@@ -193,7 +201,9 @@ async fn child(app: &App, request: &Value, catalog: &[Value], servers: &[String]
         || (name == "glob" && args["bun"] == true)
         || matches!(name, "mcp" | "fetch" | "llm" | "websearch" | "session")
     {
-        let v = serde_json::from_str(&text).map_err(|_| err("expected a complete JSON tool result"))?;
+        let v = serde_json::from_str(&text).map_err(|_| {
+            err("expected a complete JSON tool result. It was too long, or withheld as it seems to hold a key")
+        })?;
         if name == "llm" {
             schema::check(&args["schema"], Some(&v))?
         }

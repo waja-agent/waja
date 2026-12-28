@@ -99,7 +99,7 @@ fn name_ok(name: &str) -> bool {
 fn safe(name: &str, value: &str) -> bool {
     name_ok(name) && value.len() <= 8192 && !value.contains('\0') && !tools::store::sensitive(value)
 }
-fn quoted(s: &str) -> String {
+pub(super) fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

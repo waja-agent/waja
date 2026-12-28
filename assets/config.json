@@ -1,6 +1,6 @@
 {
   "providers": {
-    "litellm": {"title": "LiteLLM", "description": "Your own LiteLLM proxy and every model it routes to", "url": "http://localhost:4000/v1", "ask": ["url"], "placement": "first", "keep": ["thinking_blocks"], "cache": "cache_control"},
+    "litellm": {"title": "LiteLLM", "description": "Your own LiteLLM proxy and every model it routes to", "url": "http://localhost:4000/v1", "ask": ["url"], "placement": "first", "keep": ["thinking_blocks", "reasoning_content"], "cache": "cache_control"},
     "openrouter": {"title": "OpenRouter", "description": "One API for hundreds of models of many providers", "url": "https://openrouter.ai/api/v1", "reasoning": {"field": "reasoning/effort"}},
     "venice": {"title": "Venice", "description": "Private, uncensored models", "url": "https://api.venice.ai/api/v1", "body": {"venice_parameters": {"include_venice_system_prompt": false}}},
     "openai": {"title": "OpenAI API", "description": "OpenAI pay-as-you-go API", "url": "https://api.openai.com/v1"},

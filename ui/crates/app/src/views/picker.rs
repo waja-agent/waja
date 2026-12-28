@@ -62,7 +62,10 @@ fn own_effort(s: &Screen) -> Option<&str> {
 }
 
 fn chosen_effort(s: &Screen) -> Option<&str> {
-    s.shell.composer().inference.effort.as_deref().or_else(|| own_effort(s))
+    let chosen = s.shell.composer().inference.effort.as_deref();
+    chosen
+        .or_else(|| own_effort(s))
+        .or_else(|| s.shell.kept_effort(s.shell.shown()))
 }
 
 fn effort(s: &Screen) -> &'static str {
@@ -142,7 +145,12 @@ fn efforts(s: &Screen) -> impl Iterator<Item = MenuItem> {
     all.map(move |(value, label)| {
         MenuItem::new(label)
             .checked(label == now)
-            .on_select_tx(move |s: &mut Screen, tx: &mut Tx| change(s, tx, |o| o.effort = value.map(String::from)))
+            .on_select_tx(move |s: &mut Screen, tx: &mut Tx| {
+                s.studio.composer = None;
+                let (slot, effort) = (s.shell.shown(), value.map(String::from));
+                s.act(Action::SetEffort { slot, effort }, tx);
+                s.back_to_field(tx);
+            })
     })
 }
 

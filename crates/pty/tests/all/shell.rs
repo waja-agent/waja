@@ -170,7 +170,7 @@ fn silence_hands_control_back() {
             first: 20.0,
             between: 20.0,
             total: 20.0,
-            dialog: 2.0,
+            ..RUN
         };
         let ended = follow(&shell, wait, &Cancel::new()).await.expect("not cancelled");
         assert_eq!((ended.text.as_str(), ended.ok), ("[no output]", Some(true)));
@@ -503,6 +503,24 @@ fn the_folder_is_that_of_the_program_in_front() {
         shell.run("true | (cd docs; sleep 30)").unwrap();
         shell.set_busy();
         until(|| shell.folder().is_none(), "nobody can tell").await;
+        shell.close();
+    });
+}
+
+/// The system still tells the path of a folder that is gone, and another one may be there by now.
+#[test]
+fn a_folder_that_is_gone_is_not_the_one_in_its_place() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let docs = std::fs::canonicalize(home.path()).unwrap().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        run(&shell, "cd docs", RUN).await;
+        assert_eq!(shell.folder().as_ref(), Some(&docs));
+        std::fs::remove_dir(&docs).unwrap();
+        assert_eq!(shell.folder(), None);
+        std::fs::create_dir(&docs).unwrap();
+        assert_eq!(shell.folder(), None, "a new one of the same name");
         shell.close();
     });
 }

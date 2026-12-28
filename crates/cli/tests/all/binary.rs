@@ -4038,6 +4038,95 @@ fn a_shell_with_a_host_goes_on_after_a_message_and_not_after_a_new_rule() {
     assert!(!said(5).contains("still here"), "{}", said(5));
 }
 
+/// What the model gets for each of these calls of the terminal, made in one turn whose shells have a host.
+fn with_a_host<const N: usize>(machine: &Machine, project: &Path, calls: [serde_json::Value; N]) -> [String; N] {
+    use serde_json::json;
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let calls = calls.map(|args| chat_tool_calls(&[("c", "terminal", &args.to_string())]).body);
+    let (url, requests) = scripted(calls.into_iter().chain([chat_text("done").body]).collect());
+    configure(machine, &url);
+    let config = machine.home().join("config.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    settings["code_mode"] = json!({"snapshots": true});
+    std::fs::write(&config, settings.to_string()).unwrap();
+    let full = json!({"defaultMode": "bypassPermissions", "permissions": {"allowAllCommands": true}});
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2"]));
+    command
+        .arg(format!("permissions={full}"))
+        .current_dir(project)
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(&json!({"message": {"id": 1, "text": "go on"}}).to_string());
+    begins(front.next(), Why::Message);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    std::array::from_fn(|call| last_message(&requests[call + 1]))
+}
+
+/// The host has its own times for a command, and holds to what the call asked for all the same.
+#[test]
+fn a_shell_with_a_host_stays_as_long_as_the_call_says() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let project = project(&machine, false);
+    let calls = [
+        json!({"command": "until [ -f go ]; do :; done; echo ended", "wait_seconds": 1}),
+        json!({"session": 0, "wait_seconds": 1}),
+        json!({"command": "touch go", "session": 1}),
+        json!({"session": 0, "wait_seconds": 60}),
+    ];
+    let [first, second, _, ended] = with_a_host(&machine, &project, calls);
+    for said in [first, second] {
+        assert!(said.contains("Still running after 1s"), "{said}");
+    }
+    assert!(ended.contains("ended"), "{ended}");
+}
+
+/// Such a shell once took nothing any more, not even a wait, until the model thought of a reset.
+#[test]
+fn a_shell_with_a_host_whose_folder_is_gone_goes_on_in_the_working_directory() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let project = project(&machine, false).canonicalize().unwrap();
+    let calls = [
+        json!({"command": "keep=pear; mkdir gone; cd gone"}),
+        json!({"command": "rmdir ../gone"}),
+        json!({"command": "echo \"[$keep] $(pwd -P)\""}),
+        json!({"command": "echo again"}),
+    ];
+    let [_, _, back, again] = with_a_host(&machine, &project, calls);
+    assert!(back.contains(&format!("[pear] {}", project.display())), "{back}");
+    assert!(back.contains("The folder of this session is gone"), "{back}");
+    assert!(again.contains("again") && !again.contains("is gone"), "{again}");
+}
+
+/// A wait runs nothing, so it does not matter where the program is by now. This one never stays in a folder.
+#[test]
+fn a_program_with_a_host_is_waited_for_wherever_it_goes() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let project = project(&machine, false).canonicalize().unwrap();
+    let go = project.join("go");
+    let wait = || json!({"session": 0, "wait_seconds": 1});
+    let calls = [
+        json!({"command": format!("mkdir a; until [ -f '{}' ]; do cd a; cd ..; done; mkdir gone; cd gone; rmdir ../gone; echo ended", go.display()), "wait_seconds": 1}),
+        wait(),
+        wait(),
+        wait(),
+        wait(),
+        json!({"command": "touch go", "session": 1}),
+        json!({"session": 0, "wait_seconds": 60}),
+    ];
+    let [said @ .., _, ended] = with_a_host(&machine, &project, calls);
+    for said in said {
+        assert!(said.contains("Still running after 1s"), "{said}");
+    }
+    assert!(ended.contains("ended"), "{ended}");
+}
+
 /// The first protocol asks nothing and has no gate, as a session in a terminal.
 #[test]
 fn a_rule_holds_for_the_worker_of_a_session_without_a_gate() {
@@ -4270,6 +4359,66 @@ fn app_box(machine: &Machine) -> PathBuf {
     config["mcp"]["servers"]["box"] = serde_json::json!({"type": "local", "command": ["/bin/sh", "-c", SERVER, log]});
     std::fs::write(file, config.to_string()).unwrap();
     log
+}
+
+/// A browser that a script drives is one server for the whole chat: the page that one call opened is there for the
+/// next one, in the same script and in a later one.
+#[test]
+fn a_script_keeps_a_local_server_between_its_calls() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    const SERVER: &str = r#"while IFS= read -r line; do
+        id=${line#*\"id\":}; id=${id%%[,\}]*}
+        case "$line" in
+          *server/discover*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"none"}}\n' "$id";;
+          *initialized*) ;;
+          *initialize*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}\n' "$id";;
+          *stuck*) ;;
+          *tools/call*) n=$((n+1)); printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$n";;
+        esac
+    done"#;
+    let machine = Machine::new();
+    let run = |code: &str| serde_json::json!({"code": code, "timeout": 60000}).to_string();
+    let twice = run("const one = await tools.box.go({}); const two = await tools.box.go({});
+        return 'calls ' + one.content[0].text + two.content[0].text");
+    let again = run("return 'later ' + (await tools.box.go({})).content[0].text");
+    let stuck = run("try { await tools.box.stuck({}) } catch (e) { return 'told: ' + e }");
+    let (url, requests) = scripted(vec![
+        chat_tool_calls(&[("a", "execute", &twice)]).body,
+        chat_tool_calls(&[("b", "execute", &again)]).body,
+        chat_tool_calls(&[("c", "execute", &stuck)]).body,
+        chat_text("done").body,
+    ]);
+    configure(&machine, &url);
+    let file = machine.home().join("config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    config["code_mode"] = serde_json::json!({"full": true});
+    config["mcp"]["servers"]["box"] = serde_json::json!({"type": "local", "command": ["/bin/sh", "-c", SERVER],
+        "timeout": {"execution": 1500}});
+    std::fs::write(file, config.to_string()).unwrap();
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(MESSAGE);
+    notes(&mut front);
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    assert!(
+        last_message(&requests[1]).contains("calls 12"),
+        "{}",
+        last_message(&requests[1])
+    );
+    assert!(
+        last_message(&requests[2]).contains("later 3"),
+        "{}",
+        last_message(&requests[2])
+    );
+    // nobody stopped it, so it is not told as if the user had
+    let told = last_message(&requests[3]);
+    assert!(told.contains("told: ") && told.contains("timed out"), "{told}");
 }
 
 /// The tools of the app that were called.

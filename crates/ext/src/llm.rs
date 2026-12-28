@@ -190,6 +190,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
 
 struct State {
     transport: RefCell<Option<Rc<dyn Transport>>>,
+    /// The way out to pages that nobody has set up.
+    web: RefCell<Option<Rc<dyn Transport>>>,
     apis: RefCell<BTreeMap<String, Api>>,
     /// Providers registered by plugins, by name.
     presets: RefCell<Settings>,
@@ -222,6 +224,7 @@ impl Default for State {
         let chat: Api = chat;
         State {
             transport: RefCell::default(),
+            web: RefCell::default(),
             apis: RefCell::new(BTreeMap::from([("chat".to_string(), chat)])),
             presets: RefCell::default(),
             without_tools: RefCell::default(),
@@ -233,6 +236,25 @@ impl Default for State {
 /// The way requests go out; the network unless a test sets another.
 pub fn set_transport(app: &App, transport: Rc<dyn Transport>) {
     *app.state::<State>().transport.borrow_mut() = Some(transport);
+}
+
+/// The way pages of the public web are read, for a test. It is a way of its own: the one of [`set_transport`]
+/// also reaches the own network, where the model and the apps of the user may be.
+pub fn set_web_transport(app: &App, transport: Rc<dyn Transport>) {
+    *app.state::<State>().web.borrow_mut() = Some(transport);
+}
+
+pub(crate) fn web_transport(app: &App) -> Result<Rc<dyn Transport>> {
+    let state = app.state::<State>();
+    let found = state.web.borrow().clone();
+    match found {
+        Some(transport) => Ok(transport),
+        None => {
+            let made: Rc<dyn Transport> = Rc::new(ReqwestTransport::public()?);
+            *state.web.borrow_mut() = Some(made.clone());
+            Ok(made)
+        }
+    }
 }
 
 pub(crate) fn transport(app: &App) -> Result<Rc<dyn Transport>> {

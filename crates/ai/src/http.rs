@@ -4,11 +4,14 @@ use futures_util::future::LocalBoxFuture;
 use futures_util::{FutureExt, StreamExt};
 
 use crate::error::{LlmError, LlmErrorKind};
+use crate::public;
 use crate::transport::{Body, HttpRequest, HttpResponse, Transport};
 
 /// The real network transport. HTTP status codes are not errors here, and no redirect is followed.
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    /// It only goes to the open net.
+    public: bool,
 }
 
 impl ReqwestTransport {
@@ -18,11 +21,19 @@ impl ReqwestTransport {
         ReqwestTransport::with(configured())
     }
 
+    /// A client for pages that nobody has set up, which reaches the public web alone, see [`public`]. It asks no
+    /// proxy: that would find the address of a name by itself, and nobody would see where it leads.
+    pub fn public() -> Result<Self, LlmError> {
+        let mut transport = ReqwestTransport::with(guarded())?;
+        transport.public = true;
+        Ok(transport)
+    }
+
     fn with(builder: reqwest::ClientBuilder) -> Result<Self, LlmError> {
         let client = builder
             .build()
             .map_err(|e| LlmError::new(LlmErrorKind::Rejected, format!("cannot build HTTP client: {e}")))?;
-        Ok(ReqwestTransport { client })
+        Ok(ReqwestTransport { client, public: false })
     }
 }
 
@@ -33,16 +44,21 @@ fn configured() -> reqwest::ClientBuilder {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
 }
 
-/// What TLS says of a certificate it does not accept. The error of the request does not repeat it.
-fn certificate(e: &reqwest::Error) -> Option<String> {
+fn guarded() -> reqwest::ClientBuilder {
+    configured().no_proxy().https_only(true).dns_resolver(public::Public)
+}
+
+/// What TLS says of a certificate it does not accept, and that a name leads to no public address. The error of the
+/// request does not repeat it.
+fn refusal(e: &reqwest::Error) -> Option<String> {
     let first = std::error::Error::source(e);
     std::iter::successors(first, |link| link.source())
         .map(ToString::to_string)
-        .find(|said| said.starts_with("invalid peer certificate"))
+        .find(|said| said.starts_with("invalid peer certificate") || said == public::NOT_PUBLIC)
 }
 
 fn map_error(e: reqwest::Error) -> LlmError {
-    if let Some(why) = certificate(&e) {
+    if let Some(why) = refusal(&e) {
         return LlmError::new(LlmErrorKind::Rejected, why); // the next try would get the same one
     }
     let kind = if e.is_builder() {
@@ -70,6 +86,14 @@ fn idle_limited(body: Body, limit: Duration) -> Body {
 impl Transport for ReqwestTransport {
     fn send(&self, request: HttpRequest) -> LocalBoxFuture<'_, Result<HttpResponse, LlmError>> {
         async move {
+            if self.public {
+                let refused = |why: String| LlmError::new(LlmErrorKind::Rejected, why);
+                let page = public::address(&request.url).map_err(refused)?;
+                // nobody looks for the address of one that stands there
+                if public::literal(&page).is_some_and(public::is_near) {
+                    return Err(refused(public::NOT_PUBLIC.into()));
+                }
+            }
             let method = reqwest::Method::from_bytes(request.method.as_bytes())
                 .map_err(|e| LlmError::new(LlmErrorKind::Rejected, format!("bad HTTP method: {e}")))?;
             let mut builder = self.client.request(method, &request.url);
@@ -179,6 +203,39 @@ mod tests {
         match elsewhere.accept() {
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             other => panic!("the redirect was followed: {other:?}"),
+        }
+    }
+
+    /// A name that leads to this computer. Only the search for its address is left to find that out here: the
+    /// address of the page is not looked at.
+    #[tokio::test]
+    async fn a_name_that_leads_inside_is_not_connected_to() {
+        use std::io::ErrorKind;
+        let inside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        inside.set_nonblocking(true).unwrap();
+        let port = inside.local_addr().unwrap().port();
+        let request = |url: String| HttpRequest {
+            method: "GET",
+            url,
+            headers: vec![],
+            body: None,
+            timeout: Duration::from_secs(5),
+        };
+        let blind = ReqwestTransport::with(guarded()).unwrap();
+        let public = ReqwestTransport::public().unwrap();
+        for (transport, url) in [
+            (&blind, format!("https://localhost:{port}/")),
+            (&public, format!("https://localhost:{port}/")),
+            (&public, format!("https://127.0.0.1:{port}/")),
+            (&public, format!("http://127.0.0.1:{port}/")),
+        ] {
+            let refused = transport.send(request(url.clone())).await.err().expect(&url);
+            assert_eq!(refused.message, public::NOT_PUBLIC, "{url}");
+            assert_eq!(refused.kind, LlmErrorKind::Rejected);
+        }
+        match inside.accept() {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            other => panic!("it was reached: {other:?}"),
         }
     }
 

@@ -149,6 +149,7 @@ pub(super) async fn run(app: &App, mut args: Settings) -> Result<ToolResult> {
         }
         Ok(())
     };
+    let time = args.remove("timeout");
     let mut program: Program = serde_json::from_value(Value::Object(args))?;
     if !(1..=8).contains(&program.steps.len()) {
         return Err(invalid());
@@ -181,6 +182,15 @@ pub(super) async fn run(app: &App, mut args: Settings) -> Result<ToolResult> {
         // validated whole-file response before resolving any references.
         if step.tool == "read" && step.format == Format::Text && step.args.get("format").is_some_and(|v| v == "json") {
             step.format = Format::Json;
+        }
+        // The time of the program is that of its commands. Nothing else in it takes long.
+        if step.tool == "terminal"
+            && let Some(time) = &time
+            && !["timeout", "timeout_ms", "wait_seconds", "background"]
+                .iter()
+                .any(|key| step.args.contains_key(*key))
+        {
+            step.args.insert("timeout".into(), time.clone());
         }
         if matches!(step.tool.as_str(), "read" | "llm")
             && let Some(schema) = step.args.remove("schema")

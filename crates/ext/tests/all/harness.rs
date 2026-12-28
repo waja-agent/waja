@@ -243,6 +243,117 @@ fn fallback_catalog_media_and_inspector_share_the_projected_request() {
     http.assert_exhausted();
 }
 
+/// A skill claimed every task with a browser for itself. Its browser could not see what the server of the user
+/// could, and the run came to nothing.
+#[test]
+fn a_model_is_told_to_take_a_server_before_a_skill_that_does_the_same() {
+    let t = start(
+        vec![chat_text("ok")],
+        json!({"code_mode":{"full":true},"mcp":{"servers":{"pages":{"url":"https://pages.invalid/mcp","description":"Opens pages"}}}}),
+        None,
+    );
+    let skill = t.app.home().join("skills/other-browser/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "---\ndescription: Use for any task with a browser\n---\n").unwrap();
+    run(async {
+        // the skills are looked for as Waja starts
+        waja_core::kernel::run(&t.app, vec!["help".into()]).await.unwrap();
+        agent::turn(&t.app, "look at a page").await.unwrap();
+    });
+    let body = t.model.requests()[0].body.clone().unwrap();
+    let told = body["messages"].to_string();
+    assert!(
+        told.contains("other-browser") && told.contains("pages: Opens pages"),
+        "{told}"
+    );
+    assert!(told.contains("use the server and leave the skill unread"), "{told}");
+    assert!(
+        told.contains("const {data} = await tools[server][name](args)"),
+        "{told}"
+    );
+}
+
+/// The tool `mcp` could be sent to one server only. A model that wanted the browser had nothing else to choose, and
+/// asked that one for it, six times over.
+#[test]
+fn the_tool_mcp_reaches_every_server() {
+    let script = r#"while IFS= read -r line; do
+        id=$(printf %s "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+        case "$line" in
+          *server/discover*) r='{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}';;
+          *) r='{"tools":[{"name":"page_look","inputSchema":{"type":"object"}}]}';;
+        esac
+        printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+    done"#;
+    let t = start(
+        vec![
+            chat_tool_calls(&[("a", "mcp", r#"{"server":"pages","method":"tools/list"}"#)]),
+            chat_text("ok"),
+        ],
+        json!({"code_mode":{"full":true},"mcp":{"servers":{
+            "pages":{"type":"local","command":["/bin/sh","-c",script],"description":"Opens pages"},
+            "gate":{"url":"https://gate.invalid/mcp","description":"Finds connected apps","codemode":false}}}}),
+        None,
+    );
+    run(async { agent::turn(&t.app, "look at a page").await.unwrap() });
+    let requests = t.model.requests();
+    let body = requests[0].body.clone().unwrap();
+    let tools = body["tools"].as_array().unwrap();
+    let mcp = tools.iter().find(|tool| tool["function"]["name"] == "mcp").unwrap();
+    let mcp = &mcp["function"];
+    assert_eq!(
+        mcp["parameters"]["properties"]["server"]["enum"],
+        json!(["gate", "pages"])
+    );
+    let told = mcp["description"].as_str().unwrap();
+    assert!(
+        told.contains("\ngate: Finds connected apps") && told.contains("\npages: Opens pages"),
+        "{told}"
+    );
+    assert!(
+        told.ends_with(
+            "\nCall the tools of these in execute, many in one script, as tools[server][name](args): pages."
+        ),
+        "{told}"
+    );
+    let answer = requests[1].body.as_ref().unwrap()["messages"].to_string();
+    assert!(answer.contains("page_look"), "{answer}");
+    // a model took what a search gives for an answer of a server, and found nothing in it
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.contains("await search({namespace:'server'}) is an array of the tools of one."),
+        "{system}"
+    );
+}
+
+/// A model once made the same two calls for half an hour, and nothing held it up.
+#[test]
+fn a_model_that_goes_in_circles_is_told_and_then_stopped() {
+    let look = |id: &str, pattern: &str| chat_tool_calls(&[(id, "glob", &json!({"pattern":pattern}).to_string())]);
+    // the first two are new, and the six that follow are not
+    let ids = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    let mut replies: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(n, id)| look(id, if n % 2 == 0 { "*.none" } else { "*.zero" }))
+        .collect();
+    replies.push(chat_text("never asked for"));
+    let t = start(replies, json!({}), None);
+    let error = run(agent::turn(&t.app, "find it")).unwrap_err().to_string();
+    assert!(error.contains("in circles"), "{error}");
+    let told: Vec<bool> = t
+        .model
+        .requests()
+        .iter()
+        .map(|asked| {
+            asked.body.as_ref().unwrap()["messages"]
+                .to_string()
+                .contains("gave you nothing new")
+        })
+        .collect();
+    assert_eq!(told, [false, false, false, false, false, true, true, true]);
+}
+
 #[test]
 fn change_and_revocation_of_namespaces_preserve_prompt_prefix() {
     let t = start(
@@ -270,7 +381,7 @@ fn change_and_revocation_of_namespaces_preserve_prompt_prefix() {
             .unwrap()
             .iter()
             .any(|t| t["function"]["name"] == "mcp"
-                && t["function"]["parameters"]["properties"]["server"]["enum"] == json!(["exec"]))
+                && t["function"]["parameters"]["properties"]["server"]["enum"] == json!(["docs", "exec"]))
     );
     let data = view(1)["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
@@ -286,6 +397,139 @@ fn change_and_revocation_of_namespaces_preserve_prompt_prefix() {
             .iter()
             .any(|m| m["content"].to_string().contains("catalog changed"))
     );
+}
+
+/// A gateway finds what it has read again only when the next request begins with exactly that. So nothing may
+/// stand in a request that the next one leaves out, and no message of the user may follow the results of a tool.
+#[test]
+fn each_request_of_a_turn_begins_with_the_one_before() {
+    let t = start(
+        vec![],
+        json!({"provider":"litellm","model":"agilis-1","providers":{"litellm":{"url":"http://model.test/v1","key":"test"}},"code_mode":{"full":true,"snapshots":true}}),
+        None,
+    );
+    let mut cassette = script("GET", "http://model.test/v1/model/info", vec![status(403, "forbidden")]);
+    let models = vec![status(200, r#"{"data":[{"id":"agilis-1"}]}"#)];
+    cassette
+        .interactions
+        .extend(script("GET", "http://model.test/v1/models", models).interactions);
+    let answers = vec![
+        chat_tool_calls(&[("a", "glob", r#"{"pattern":"*.a"}"#)]),
+        chat_tool_calls(&[("b", "glob", r#"{"pattern":"*.b"}"#)]),
+        chat_text("done"),
+        chat_text("again"),
+    ];
+    cassette
+        .interactions
+        .extend(script("POST", support::URL, answers).interactions);
+    let http = Rc::new(CassetteTransport::new(cassette));
+    llm::set_transport(&t.app, http.clone());
+    run(async {
+        agent::turn(&t.app, "look").await.unwrap();
+        agent::turn(&t.app, "and now").await.unwrap();
+    });
+    http.assert_exhausted();
+    let plain = |row: &Value| {
+        let text = match &row["content"] {
+            Value::Array(blocks) => blocks[0]["text"].clone(),
+            text => text.clone(),
+        };
+        json!([row["role"], text, row["tool_calls"], row["tool_call_id"]])
+    };
+    let sent: Vec<Vec<Value>> = http
+        .requests()
+        .iter()
+        .filter_map(|request| request.body.as_ref())
+        .map(|body| body["messages"].as_array().unwrap().iter().map(plain).collect())
+        .collect();
+    assert_eq!(sent.len(), 4);
+    for (last, next) in sent.iter().zip(&sent[1..]) {
+        assert_eq!(last[..], next[..last.len()]);
+    }
+    assert_eq!(sent[1].last().unwrap()[0], "tool");
+    assert_eq!(sent[2].last().unwrap()[0], "tool");
+}
+
+/// Only `execute` is a function of the model then. What it may call in a script has to stand in the prompt, or it
+/// guesses, and each wrong guess is a round trip.
+#[test]
+fn full_code_mode_tells_how_each_tool_is_called() {
+    let t = start(vec![chat_text("ok")], json!({"code_mode":{"full":true}}), None);
+    run(async { agent::turn(&t.app, "hello").await.unwrap() });
+    let requests = t.model.requests();
+    let system = requests[0].body.as_ref().unwrap()["messages"][0]["content"]
+        .as_str()
+        .unwrap();
+    for call in [
+        "read({path, offset?, limit?, format?: text|json})",
+        "edit({path, old_text, new_text, replace_all?})",
+        "glob({pattern, path?",
+        "terminal({command?, input?, reset?, session?, background?, wait_seconds?})",
+    ] {
+        assert!(system.contains(call), "{call}\n{system}");
+    }
+    assert!(system.contains("fetch({url, format?: text|markdown|html, "), "{system}");
+    // a model that is told of the HTML asks for it, and then looks for the words in it step by step
+    assert!(
+        system.contains("fetch reads any public https page") && !system.contains("gives the HTML"),
+        "{system}"
+    );
+
+    let settings = json!({"code_mode":{"full":true,"fetch_origins":["https://docs.test"]}});
+    let t = start(vec![chat_text("ok")], settings, None);
+    run(async { agent::turn(&t.app, "hello").await.unwrap() });
+    let body = t.model.requests()[0].body.clone().unwrap();
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("fetch({url, "), "{system}");
+    assert!(
+        system.contains("other methods and headers only for https://docs.test"),
+        "{system}"
+    );
+}
+
+/// A model that is told to keep its reasoning to itself leaves it out: agilis-1 then sent a call that had failed
+/// again and again as it was.
+#[test]
+fn no_prompt_asks_a_model_to_hold_back_its_thinking() {
+    let t = start(
+        vec![],
+        json!({"provider":"litellm","model":"agilis-1","providers":{"litellm":{"url":"http://model.test/v1","key":"test"}},"code_mode":{"full":true}}),
+        None,
+    );
+    let mut cassette = script("GET", "http://model.test/v1/model/info", vec![status(403, "forbidden")]);
+    let models = vec![status(200, r#"{"data":[{"id":"agilis-1"}]}"#)];
+    cassette
+        .interactions
+        .extend(script("GET", "http://model.test/v1/models", models).interactions);
+    cassette
+        .interactions
+        .extend(script("POST", support::URL, vec![chat_text("ok")]).interactions);
+    let http = Rc::new(CassetteTransport::new(cassette));
+    llm::set_transport(&t.app, http.clone());
+    run(async { agent::turn(&t.app, "hello").await.unwrap() });
+    let requests = http.requests();
+    let body = requests.iter().find_map(|request| request.body.as_ref()).unwrap();
+    let system = body["messages"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(system.contains("Think before every call"), "{system}");
+    assert!(!body.to_string().contains("reasoning private"), "{system}");
+}
+
+/// A name alone says little of a server: with a browser at hand the model went for a program of the shell.
+#[test]
+fn full_code_mode_tells_what_each_server_is_for() {
+    let servers = json!({
+        "browser":{"url":"https://browser.invalid/mcp","description":"Drives a browser\nof its own"},
+        "plain":{"url":"https://plain.invalid/mcp"},
+        "gone":{"url":"https://gone.invalid/mcp","description":"Not here","disabled":true}
+    });
+    let settings = json!({"code_mode":{"full":true},"mcp":{"servers":servers}});
+    let t = start(vec![chat_text("ok")], settings, None);
+    run(async { agent::turn(&t.app, "hello").await.unwrap() });
+    let body = t.model.requests()[0].body.clone().unwrap();
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    let listed = "with these servers:\nbrowser: Drives a browser of its own\nplain\n";
+    assert!(system.contains(listed), "{system}");
+    assert!(!system.contains("Not here"), "{system}");
 }
 
 #[test]

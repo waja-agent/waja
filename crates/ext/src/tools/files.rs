@@ -230,15 +230,16 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
         }
     }
     let text = existing(&path)?;
-    let json = match args.get("format").and_then(Value::as_str) {
+    let script = super::EXECUTE_STEP
+        .try_with(|s| s["name"] == "javascript")
+        .unwrap_or(false);
+    let format = args.get("format").and_then(Value::as_str);
+    // a script works with the text, where numbers and a head would be taken for a part of it
+    let bare = script && format == Some("text");
+    let whole = match format {
+        Some("text") if bare => !args.contains_key("offset") && !args.contains_key("limit"),
         None | Some("text") => false,
-        Some("raw")
-            if super::EXECUTE_STEP
-                .try_with(|s| s["name"] == "javascript")
-                .unwrap_or(false) =>
-        {
-            true
-        }
+        Some("raw") if script => true,
         Some("json") if !args.contains_key("offset") && !args.contains_key("limit") => {
             serde_json::from_str::<Value>(&text)?;
             true
@@ -259,19 +260,23 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
     if start >= total && start != 0 {
         return Err(Error::Runtime(format!("File has {total} lines")));
     }
-    let mut output = vec![format!("[{} lines in {}]", total, path.display())];
-    for (i, line) in text.lines().enumerate().skip(start).take(limit) {
-        output.push(format!("{}: {line}", i + 1));
-    }
-    if start + limit < total {
-        output.push(format!("[Continue at offset {}]", start + limit + 1));
-    }
+    let lines = text.lines().enumerate().skip(start).take(limit);
+    let output = if bare {
+        lines.map(|(_, line)| line.to_string()).collect()
+    } else {
+        let mut output = vec![format!("[{} lines in {}]", total, path.display())];
+        output.extend(lines.map(|(i, line)| format!("{}: {line}", i + 1)));
+        if start + limit < total {
+            output.push(format!("[Continue at offset {}]", start + limit + 1));
+        }
+        output
+    };
     context::visited(app, &path)?;
     app.state::<Seen>()
         .0
         .borrow_mut()
         .insert(path, sha256_hex(text.as_bytes()));
-    Ok(ToolResult::text(if json { text } else { output.join("\n") }))
+    Ok(ToolResult::text(if whole { text } else { output.join("\n") }))
 }
 
 pub(super) async fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult> {
@@ -306,7 +311,7 @@ pub(super) async fn write(app: &App, args: &Settings, edit: bool) -> Result<Tool
         if let Some(text) = &before
             && app.state::<Seen>().0.borrow().get(&path) != Some(&sha256_hex(text.as_bytes()))
         {
-            return Err(Error::Runtime("Read the current file before overwriting it".into()));
+            return Err(unread(&path));
         }
         required(args, "content")?.to_owned()
     };
@@ -341,11 +346,35 @@ async fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
         told.push("Unchanged: formatted, the text is what the file already holds".into());
         return Ok(ToolResult::text(told.join("\n")));
     }
+    // What the agent wrote whole, or changed in a text that it had read, it knows as it is now. An edit of a
+    // text that it never read shows it only a part.
+    let known: Vec<(PathBuf, String)> = {
+        let seen = app.state::<Seen>();
+        let seen = seen.0.borrow();
+        let hash = |text: &String| sha256_hex(text.as_bytes());
+        let knew = |change: &Change| {
+            let before = change.before.as_ref().map(hash);
+            before.is_none_or(|before| seen.get(&change.path) == Some(&before))
+        };
+        let changed = kept.iter().filter(|change| knew(change));
+        changed
+            .filter_map(|change| Some((change.path.clone(), hash(change.after.as_ref()?))))
+            .collect()
+    };
     let mut result = snapshot::apply(app, kept)?;
+    app.state::<Seen>().0.borrow_mut().extend(known);
     if !told.is_empty() {
         result.text = format!("{}\n{}", told.join("\n"), result.text);
     }
     Ok(result)
+}
+
+/// Says which file it is and what to do now: a model that is told neither sends the same call again.
+fn unread(path: &Path) -> Error {
+    Error::Runtime(format!(
+        "Read the current file before overwriting it. {} is there and was not read as it is now. Nothing was written. Call read with this path, then write again",
+        path.display()
+    ))
 }
 
 fn bun_write(app: &App, path: PathBuf, args: &Settings, op: &str) -> Result<ToolResult> {
@@ -353,7 +382,7 @@ fn bun_write(app: &App, path: PathBuf, args: &Settings, op: &str) -> Result<Tool
     if let Some(old) = &before
         && app.state::<Seen>().0.borrow().get(&path) != Some(&sha256_hex(old.bytes()))
     {
-        return Err(Error::Runtime("Read the current file before overwriting it".into()));
+        return Err(unread(&path));
     }
     let after = match op {
         "delete" => None,

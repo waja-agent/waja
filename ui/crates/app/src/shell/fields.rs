@@ -50,6 +50,39 @@ impl Shell {
         Some(usual).filter(|id| !id.is_empty())
     }
 
+    /// The model of a draft as `provider/model`, for what is kept of it. An agent has settings of its own.
+    fn kept_model(&self, slot: Option<Slot>) -> Option<String> {
+        let chat = slot.and_then(|slot| self.chat(slot));
+        if chat.is_some_and(|chat| chat.agent.is_some()) {
+            return None;
+        }
+        let compose = chat.map_or(&self.compose, |chat| &chat.compose);
+        let model = compose.inference.model.as_deref().or_else(|| self.usual_model(slot))?;
+        Some(format!("{}/{model}", self.setup()?.provider))
+    }
+
+    /// How hard the model of a draft thinks when nothing is chosen there: as it was last chosen for the model.
+    pub(crate) fn kept_effort(&self, slot: Option<Slot>) -> Option<&str> {
+        self.settings.efforts.get(&self.kept_model(slot)?).map(String::as_str)
+    }
+
+    pub(super) fn set_effort(&mut self, slot: Option<Slot>, effort: Option<String>) {
+        if let Some(model) = self.kept_model(slot) {
+            match &effort {
+                Some(effort) => self.settings.efforts.insert(model, effort.clone()),
+                None => self.settings.efforts.remove(&model),
+            };
+        }
+        match slot {
+            Some(slot) => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.compose.inference.effort = effort;
+                }
+            }
+            None => self.compose.inference.effort = effort,
+        }
+    }
+
     pub(super) fn context_window(&self, slot: Slot, from: From) -> Option<u64> {
         let setup = self.setup()?;
         let model = match from {
@@ -81,9 +114,10 @@ impl Shell {
             }
         };
         let limit = self.context_window(slot, From::Window);
+        let effort = self.kept_effort(Some(slot)).map(String::from);
         if let Some(chat) = self.chat_mut(slot) {
             chat.from = From::Window;
-            chat.say_with(text, Some(hints), limit, way);
+            chat.say_with(text, Some(hints), limit, effort, way);
         }
     }
 
@@ -169,9 +203,10 @@ impl Shell {
             }
         }
         let limit = self.context_window(slot, from);
+        let effort = self.kept_effort(Some(slot)).map(String::from);
         if let Some(chat) = self.chat_mut(slot) {
             chat.from = from;
-            chat.say_with(text, None, limit, way);
+            chat.say_with(text, None, limit, effort, way);
         }
     }
 

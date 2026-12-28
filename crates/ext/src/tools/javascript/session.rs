@@ -4,7 +4,10 @@
 //! even if other cells have changed it while this caller was waiting.
 use super::*;
 use crate::tools::{CURRENT, LOAD, SEARCH, Step, begin, finish};
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 use tokio::sync::Mutex;
 use waja_util::FileLock;
 
@@ -155,6 +158,13 @@ impl Drop for Searches<'_> {
 
 /// How many calls one program may make.
 const CALLS: usize = 64;
+/// How long one program may wait in all, beside the time that its calls take.
+const REST: Duration = Duration::from_secs(600);
+
+/// Whether a program only asks for time to pass, which is no call of a tool.
+pub(super) fn is_sleep(call: &Value) -> bool {
+    call["tool"] == "sleep"
+}
 
 struct Cell<'a> {
     app: &'a App,
@@ -164,8 +174,54 @@ struct Cell<'a> {
     tools: Vec<Value>,
     servers: Vec<String>,
     remaining: usize,
+    /// When the times are over that the program waits for, by the key of the wait.
+    sleeps: BTreeMap<String, Instant>,
+    rest: Duration,
 }
 impl Cell<'_> {
+    /// Answers what the program asked for. Time passes beside its calls: when they are done it goes on, and what
+    /// is not over by then it waits for again. So a limit that is not reached holds nobody up.
+    async fn answers(&mut self, asked: Vec<Value>) -> Result<Vec<Value>> {
+        let (sleeps, calls): (Vec<Value>, Vec<Value>) = asked.into_iter().partition(is_sleep);
+        let begun = Instant::now();
+        let mut ends = Vec::new();
+        for sleep in sleeps {
+            let key = sleep["id"].as_str().unwrap_or_default().to_owned();
+            let ms = sleep["args"]["ms"].as_f64().unwrap_or(0.0).clamp(0.0, 86_400_000.0);
+            let end = begun + Duration::from_secs_f64(ms / 1000.0);
+            ends.push((*self.sleeps.entry(key.clone()).or_insert(end), key));
+        }
+        let mut answers = Vec::new();
+        let mut now = begun;
+        if !calls.is_empty() {
+            let values = self.calls(calls.clone()).await?;
+            answers = calls
+                .into_iter()
+                .zip(values)
+                .map(|(call, value)| json!([call["id"], value]))
+                .collect();
+            now = Instant::now();
+        } else if let Some((first, _)) = ends.iter().min() {
+            // a program that waits for nothing again and again comes to an end too
+            let time = first.saturating_duration_since(begun).max(Duration::from_millis(10));
+            let Some(rest) = self.rest.checked_sub(time) else {
+                let told = "A program may wait 10 minutes in all. Return, and go on in another one";
+                return Ok(ends.iter().map(|(_, key)| json!([key, [false, told]])).collect());
+            };
+            self.rest = rest;
+            now = begun + time;
+            let cancel = kernel::cancel(self.app);
+            tokio::select! {
+                _=cancel.cancelled()=>return Err(Error::Interrupted{partial:None}),
+                _=tokio::time::sleep(time)=>{}
+            }
+        }
+        for (_, key) in ends.into_iter().filter(|(end, _)| *end <= now) {
+            self.sleeps.remove(&key);
+            answers.push(json!([key, [true, null]]));
+        }
+        Ok(answers)
+    }
     async fn calls(&mut self, calls: Vec<Value>) -> Result<Vec<Value>> {
         self.remaining = self
             .remaining
@@ -262,6 +318,8 @@ impl Repl {
             },
             journal,
             remaining,
+            sleeps: BTreeMap::new(),
+            rest: REST,
             tools: serde_json::from_value(record.cell["catalog"].clone())?,
             servers: serde_json::from_value(record.cell["servers"].clone())?,
             record,
@@ -401,12 +459,7 @@ impl Repl {
             if done {
                 return Ok(output);
             }
-            let values = task.calls(calls.clone()).await?;
-            answers = calls
-                .into_iter()
-                .zip(values)
-                .map(|(call, value)| json!([call["id"], value]))
-                .collect();
+            answers = task.answers(calls).await?;
             resuming = true;
         }
     }

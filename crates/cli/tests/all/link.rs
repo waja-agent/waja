@@ -140,6 +140,16 @@ pub fn model(replies: Vec<Reply>) -> String {
         let mut replies = replies.into_iter();
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
+            let mut verb = [0; 3];
+            let _ = stream.set_read_timeout(Some(LIMIT));
+            let _ = stream.peek(&mut verb);
+            let _ = stream.set_read_timeout(None);
+            // the size of its window is asked for once, which is no turn of the chat
+            if &verb == b"GET" {
+                let none = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = stream.write_all(none.as_bytes());
+                continue;
+            }
             let reply = replies.next().unwrap_or_else(|| at_once(chat_text("ok").body));
             std::thread::spawn(move || answer(&mut stream, reply));
         }

@@ -92,12 +92,20 @@ struct Events {
     buffer: Vec<u8>,
 }
 
+/// How long a server on this computer may take for a call. It works there itself: a browser that goes through some
+/// pages takes longer than a service that only answers.
+const AT_WORK: Duration = Duration::from_secs(120);
+
 fn timeout(spec: &Value, stage: &str) -> Duration {
     let t = &spec["timeout"];
+    let usual = match spec["type"] == "local" && stage == "execution" {
+        true => AT_WORK,
+        false => WAIT,
+    };
     t[stage]
         .as_u64()
         .or_else(|| t.as_u64())
-        .map_or(WAIT, |n| Duration::from_millis(n.clamp(1, 600000)))
+        .map_or(usual, |n| Duration::from_millis(n.clamp(1, 600000)))
 }
 fn header(res: &HttpResponse, key: &str) -> Option<String> {
     res.headers
@@ -394,6 +402,38 @@ impl Transport {
         }
     }
 }
+/// What a server says of a call that it did not carry out, in its own words. A model that is not told what went
+/// wrong can only guess, and send the same again.
+fn refusal(v: &Value, id: u64) -> Option<String> {
+    if v["jsonrpc"] != "2.0" || v["id"] != id {
+        return None;
+    }
+    let told = if v["result"]["isError"] == true {
+        let parts = v["result"]["content"].as_array().into_iter().flatten();
+        let parts: Vec<&str> = parts.filter_map(|part| part["text"].as_str()).collect();
+        parts.join("\n")
+    } else {
+        v.get("error")?["message"].as_str().unwrap_or_default().to_owned()
+    };
+    let told = told.trim();
+    let short: String = told.chars().take(TOLD).collect();
+    Some(match short.is_empty() {
+        true => "The MCP server refused the call and does not say why".into(),
+        false if short.len() < told.len() => format!("The MCP server answered with an error: {short}…"),
+        false => format!("The MCP server answered with an error: {short}"),
+    })
+}
+/// Whether an error repeats what the server was given from the environment of the user.
+fn tells_secret(app: &App, s: &Value, told: &str) -> bool {
+    let given = s["environment"].as_object().into_iter().flatten();
+    given
+        .filter_map(|(_, value)| value.as_str().filter(|value| value.starts_with('$')))
+        .map(|value| config::resolve(app, value))
+        .any(|value| value.len() > 3 && told.contains(&value))
+}
+/// The most characters of an error that are passed on.
+const TOLD: usize = 3000;
+
 fn result(v: Value, id: u64) -> Result<Value> {
     if v["jsonrpc"] != "2.0"
         || v["id"] != id
@@ -401,7 +441,7 @@ fn result(v: Value, id: u64) -> Result<Value> {
         || v.get("result").is_none()
         || v["result"]["isError"] == true
     {
-        return Err(err("MCP operation failed or returned a mismatched response"));
+        return Err(err("MCP server gave no answer that belongs to the call"));
     }
     Ok(v["result"].clone())
 }
@@ -529,7 +569,7 @@ impl Connection {
         method: &str,
         params: Value,
         param_headers: Headers,
-    ) -> Result<Value> {
+    ) -> Result<std::result::Result<Value, String>> {
         let Destination {
             app,
             server,
@@ -559,7 +599,13 @@ impl Connection {
                 .exchange(app, &self.version, msg, &mut self.notices, wait, param_headers),
         )
         .await
-        .map_err(|_| err("MCP request timed out"))??;
+        .map_err(|_| {
+            // it was not told to stop, so what it was at may have been done
+            err(&format!(
+                "MCP request timed out after {} s, and the connection was closed. Ask for less in one call",
+                wait.as_secs_f32()
+            ))
+        })??;
         if method == "tools/call"
             && reply["id"] == id
             && (reply.get("result").is_some() || reply.get("error").is_some())
@@ -590,11 +636,15 @@ impl Connection {
                 .as_array()
                 .is_some_and(|v| v.contains(&json!(MODERN)))
             {
-                return Ok(json!({}));
+                return Ok(Ok(json!({})));
             }
             return Err(err("Incompatible MCP protocol"));
         }
-        let mut data = result(reply, id)?;
+        let refused = refusal(&reply, id);
+        let mut data = match &refused {
+            Some(told) => Value::String(told.clone()),
+            None => result(reply, id)?,
+        };
         let raw = data.to_string();
         if headers.iter().any(|(key, value)| {
             let lower = key.to_ascii_lowercase();
@@ -610,6 +660,7 @@ impl Connection {
                             .split_once(' ')
                             .is_some_and(|(_, v)| !v.is_empty() && raw.contains(v)))
         }) || !token.is_empty() && raw.contains(token)
+            || refused.is_some() && tells_secret(app, s, &raw)
         {
             return Err(err("MCP service echoed credentials"));
         }
@@ -649,7 +700,7 @@ impl Connection {
             }
         }
 
-        Ok(data)
+        Ok(refused.map_or(Ok(data), Err))
     }
     // A model can call a known tool by name without first looking it up.
     // Acquire the annotated input schema before the first HTTP invocation.
@@ -660,16 +711,47 @@ impl Connection {
                 return Ok(());
             }
             let page = self.request(target, "tools/list", cursor, vec![]).await?;
+            let page = page.map_err(|told| err(&told))?;
             let Some(next) = page["nextCursor"].as_str().filter(|v| !v.is_empty()) else {
                 break;
             };
             cursor = json!({"cursor":next});
         }
-        if !self.schemas.contains_key(name) && !self.rejected.contains(name) {
-            return Err(err("Tool unavailable in MCP catalog"));
-        }
         Ok(())
     }
+}
+
+/// An error that names the tool that was called, with the tools of the server where that one is not among them. A
+/// model that hears only that there is no such tool guesses again.
+async fn with_tools(app: &App, who: Who, server: &str, s: &Value, name: &str, told: String) -> Error {
+    let (mut names, mut params) = (Vec::new(), json!({}));
+    for _ in 0..8 {
+        let Ok(mut page) = reach(app, server, s, None, "tools/list", params).await else {
+            return Error::Runtime(told);
+        };
+        leave_out(app, who, server, s, &mut page);
+        let items = page["tools"].as_array().into_iter().flatten();
+        names.extend(items.filter_map(|item| item["name"].as_str().map(str::to_string)));
+        let Some(next) = page["nextCursor"].as_str().filter(|next| !next.is_empty()) else {
+            break;
+        };
+        params = json!({"cursor": next});
+    }
+    if names.is_empty() || names.iter().any(|known| known == name) {
+        return Error::Runtime(told);
+    }
+    let mut length = 0;
+    let fits = names.iter().take_while(|name| {
+        length += name.len() + 2;
+        length <= TOLD
+    });
+    let shown = fits.count();
+    let more = match names.len() - shown {
+        0 => String::new(),
+        more => format!(" and {more} more (tools/list has all)"),
+    };
+    let names = names[..shown].join(", ");
+    Error::Runtime(format!("{told}\nThe tools of {server} are: {names}{more}"))
 }
 
 /// The one way to a server, for what [`admit`] lets through.
@@ -684,11 +766,18 @@ pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, para
         return Err(err("MCP tool outside the configured allowlist"));
     }
     let tool = params["name"].as_str().filter(|_| method == "tools/call");
-    admit(app, who, &wanted(app, who, server, s, method, tool)?)?;
+    let tool = tool.map(str::to_string);
+    admit(app, who, &wanted(app, who, server, s, method, tool.as_deref())?)?;
     let cancel = kernel::cancel(app);
     let work = async {
         let first_page = params.get("cursor").is_none();
-        let mut data = reach(app, server, s, None, method, params).await?;
+        let mut data = match (reach(app, server, s, None, method, params).await, &tool) {
+            // a server that does not have the tool names it, and few other errors do
+            (Err(Error::Runtime(told)), Some(name)) if told.contains(name.as_str()) => {
+                return Err(with_tools(app, who, server, s, name, told).await);
+            }
+            (done, _) => done?,
+        };
         if method == "tools/list" {
             leave_out(app, who, server, s, &mut data);
         }
@@ -769,6 +858,10 @@ pub(crate) async fn tools_of(app: &App, server: &str, spec: &Value, key: Option<
 }
 const PAGES: usize = 32;
 
+/// Whether a server lives and ends with the chat that asks it.
+pub(super) fn kept(s: &Value) -> bool {
+    s["type"] == "local" && s["pool"].is_null()
+}
 pub(super) fn shareable(s: &Value) -> bool {
     (s["protocol"] == "auto" || s["protocol"] == MODERN || (s["type"] == "local" && s["protocol"].is_null()))
         && s.get("identity").is_none()
@@ -839,6 +932,10 @@ async fn dispatch(
     let http_modern = conn.version == MODERN && s["type"] != "local";
     if method == "tools/call" && http_modern {
         conn.describe(&target_info, &name).await?;
+        if !conn.schemas.contains_key(&name) && !conn.rejected.contains(&name) {
+            *guard = Some(conn);
+            return Err(err(&format!("The MCP server has no tool {name}")));
+        }
     }
     if method == "tools/call"
         && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("inputSchema"))
@@ -860,7 +957,17 @@ async fn dispatch(
             param_headers = modern::parameters(&spec["inputSchema"], &params["arguments"])?;
         }
     }
-    let data = conn.request(&target_info, method, params, param_headers).await?;
+    // The connection goes on where the server itself said no: a browser keeps its page. Where it gave no answer
+    // it is closed, and with it whatever may still come late.
+    let data = match conn.request(&target_info, method, params, param_headers).await? {
+        Ok(data) => data,
+        Err(told) => {
+            if s["pool"] != false {
+                *guard = Some(conn)
+            }
+            return Err(err(&told));
+        }
+    };
     if method == "tools/call"
         && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("outputSchema"))
     {

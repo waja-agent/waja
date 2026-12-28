@@ -813,6 +813,47 @@ fn visible_browser_round_trip_ignores_an_unrelated_reply() {
 }
 
 #[test]
+fn an_address_in_the_wrong_place_is_opened_and_judged_as_the_address() {
+    let misplaced = r#"{"action":"open","target":"https://docs.test/a","description":"เปิดคู่มือ"}"#;
+    let replies = || vec![chat_tool_calls(&[("page", "browser", misplaced)]), chat_text("done")];
+
+    let t = wired(replies());
+    t.app.set_env("WAJA_APP_BROWSER", Some("1"));
+    front(&t, async |wire| {
+        wire.message("เปิดคู่มือ");
+        wire.until("open the address", |sent| {
+            sent.iter().any(|m| {
+                matches!(m, FromWaja::Browser{action,target:0,text,..} if action=="open" && text=="https://docs.test/a")
+            })
+        })
+        .await;
+        wire.say(&ToWaja::BrowserResult {
+            id: 1,
+            ok: true,
+            text: "เนื้อหาคู่มือ".into(),
+        });
+        wire.ends(1).await;
+    });
+    let request = t.model.requests()[1].body.as_ref().unwrap().to_string();
+    assert!(request.contains("เนื้อหาคู่มือ"), "{request}");
+
+    let rules = json!({"permissions": {"rules": [{"action": "webfetch", "resource": "https://docs.test/*", "effect": "deny"}]}});
+    let t = start_with(&TABLE, &["--isolated", "wire"], replies(), rules, Some(with_wire));
+    t.app.set_env("WAJA_APP_BROWSER", Some("1"));
+    front(&t, async |wire| wire.turn("เปิดคู่มือ").await);
+    let sent = t.app.state::<Wire>().sent();
+    assert!(
+        !sent.iter().any(|m| matches!(m, FromWaja::Browser { .. })),
+        "the rule holds"
+    );
+    let told = asked(&t, 1).to_string();
+    assert!(
+        told.contains("Refused by the rule webfetch https://docs.test/*"),
+        "{told}"
+    );
+}
+
+#[test]
 fn desktop_preview_instructions_keep_the_server_session_free_of_probes() {
     for enabled in [false, true] {
         let t = wired(vec![chat_text("done")]);
@@ -866,6 +907,8 @@ fn public_progress_precedes_the_batch_and_is_not_a_command() {
             .unwrap()
             .contains("<chat_progress>")
     );
+    // a model that is told to keep its reasoning to itself leaves it out
+    assert!(!body.to_string().contains("private reasoning"));
     assert!(
         body["tools"]
             .as_array()
@@ -1019,8 +1062,17 @@ fn public_updates_follow_the_current_request_without_copying_it_into_the_schema(
             .unwrap();
         assert_eq!(
             tool["function"]["parameters"]["required"],
-            json!(["command", "description", "progress"])
+            json!(["command", "description"]),
+            "a required note is written for every call, and each one splits the group of its steps"
         );
+        for tool in tools {
+            let required = &tool["function"]["parameters"]["required"];
+            let asks = required
+                .as_array()
+                .is_some_and(|names| names.contains(&json!("progress")));
+            assert!(!asks, "{tool}");
+        }
+        assert!(description.contains("Leave it out"), "{description}");
         assert!(description.contains("requested language"), "{description}");
         assert!(description.contains("filenames"), "{description}");
         assert!(!description.contains("saffron") && !description.contains("รายงาน"));
@@ -1031,6 +1083,38 @@ fn public_updates_follow_the_current_request_without_copying_it_into_the_schema(
         }
     }
     t.model.assert_exhausted();
+}
+
+/// The tools stand before everything else in a request. One that changes while a command runs makes the gateway
+/// read the whole chat again.
+#[test]
+fn the_tools_stay_the_same_while_a_command_runs() {
+    let t = wired(vec![
+        chat_text("hello"),
+        chat_tool_calls(&[(
+            "a",
+            "terminal",
+            r#"{"command":"sleep 30","description":"Wait","background":true}"#,
+        )]),
+        chat_text("it runs"),
+    ]);
+    shell_ready(&t);
+    front(&t, async |wire| {
+        wire.turn("hi").await;
+        wire.turn("go").await;
+    });
+    let requests = t.model.requests();
+    let tools = |at: usize| requests[at].body.as_ref().unwrap()["tools"].clone();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(tools(0), tools(1));
+    assert_eq!(tools(1), tools(2));
+    let all = tools(2);
+    let mut all = all.as_array().unwrap().iter();
+    let terminal = all.find(|t| t["function"]["name"] == "terminal").unwrap();
+    let command = &terminal["function"]["parameters"]["properties"]["command"];
+    assert!(command["minLength"].is_null(), "a wait gives none: {command}");
+    let told = command["description"].as_str().unwrap();
+    assert!(told.contains("Empty only"), "{told}");
 }
 
 #[test]

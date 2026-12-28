@@ -8,6 +8,7 @@ mod folder;
 pub mod fs;
 mod git;
 pub mod hash;
+pub mod html;
 pub mod id;
 pub mod lock;
 pub mod posix;

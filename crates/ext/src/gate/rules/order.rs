@@ -25,6 +25,101 @@ struct Thing<'a> {
     texts: Vec<String>,
 }
 
+/// The ways to write the address of a page.
+struct Address {
+    host: Option<String>,
+    /// As it was given, with its letters as they are or as numbers.
+    given: Vec<String>,
+    /// As a server may read it: with each letter as it is, and without steps up and doubled `/`.
+    read: String,
+}
+
+impl Address {
+    fn new(url: &str) -> Address {
+        let host = host(url);
+        let Ok(mut page) = Url::parse(url) else {
+            return Address {
+                host,
+                given: vec![url.to_owned()],
+                read: url.to_owned(),
+            };
+        };
+        // the place on a page makes no other page of it, nor does a dot behind the host
+        page.set_fragment(None);
+        let plain = page.host_str().map(|host| host.trim_end_matches('.').to_owned());
+        if let Some(plain) = plain.filter(|plain| !plain.is_empty()) {
+            let _ = page.set_host(Some(&plain)); // it was one with the dot, so it is one without
+        }
+        let whole = |page: &Url| {
+            let query = page.query().map(|query| format!("?{query}")).unwrap_or_default();
+            let origin = page.origin().ascii_serialization();
+            format!("{origin}{}{query}", decoded(page.path()))
+        };
+        let given = vec![page.to_string(), whole(&page)];
+        let steps: Vec<String> = decoded(page.path())
+            .split(['/', '\\'])
+            .filter(|step| !step.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let end = if page.path().ends_with('/') && !steps.is_empty() {
+            "/"
+        } else {
+            ""
+        };
+        page.set_path(&format!("/{}{end}", steps.join("/")));
+        Address {
+            host,
+            given,
+            read: whole(&page),
+        }
+    }
+
+    /// Whether a rule is about it. What is allowed has to be so however it is read, and for anything else one
+    /// way is enough.
+    fn is_of(&self, rule: &ActionRule) -> bool {
+        let written = [Some(rule.resource.clone()), with_plain_host(&rule.resource)];
+        let fits = |text: &String| written.iter().flatten().any(|resource| alike(rule, resource, text));
+        let (given, read) = (self.given.iter().any(fits), fits(&self.read));
+        let page = match rule.effect {
+            Effect::Allow => given && read,
+            _ => given || read,
+        };
+        page || self.host.iter().any(fits)
+    }
+}
+
+/// A path with its letters in place of their numbers.
+fn decoded(path: &str) -> String {
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let [first, after @ ..] = rest {
+        let number = after.get(..2).filter(|_| *first == b'%');
+        let number = number.and_then(|digits| std::str::from_utf8(digits).ok());
+        let letter = number.and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        bytes.push(letter.unwrap_or(*first));
+        rest = if letter.is_some() { &after[2..] } else { after };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// What a rule says of an address with its host as an address has it, where that is in other letters than ASCII.
+fn with_plain_host(resource: &str) -> Option<String> {
+    let start = resource.find("://").map_or(0, |at| at + 3);
+    let end = resource[start..].find('/').map_or(resource.len(), |at| start + at);
+    let names = &resource[start..end];
+    let plain = |name: &str| match name.is_ascii() {
+        true => Some(name.to_owned()),
+        false => host(&format!("http://{name}")),
+    };
+    let names: Option<Vec<String>> = (!names.is_ascii()).then(|| names.split('.').map(plain).collect())?;
+    Some(format!(
+        "{}{}{}",
+        &resource[..start],
+        names?.join("."),
+        &resource[end..]
+    ))
+}
+
 impl Ordered {
     pub fn new(rules: Vec<ActionRule>, at: &Anchors, without_shell: bool) -> Ordered {
         Ordered {
@@ -71,11 +166,9 @@ impl Ordered {
                 named.iter().map(|file| self.of_file(file, action, false)).collect()
             }
             Deed::Url(url) => {
-                let whole = Url::parse(url).map_or_else(|_| (*url).to_owned(), String::from);
-                vec![self.last(&Thing {
-                    action: "webfetch",
-                    texts: std::iter::once(whole).chain(host(url)).collect(),
-                })]
+                let address = Address::new(url);
+                let about = |rule: &&ActionRule| alike(rule, &rule.action, "webfetch") && address.is_of(rule);
+                vec![self.rules.iter().rev().find(about)]
             }
             Deed::Search(query) => one("websearch", (*query).to_owned()),
             Deed::App { server, tool } => {
@@ -259,6 +352,27 @@ mod tests {
 
     use Effect::{Allow, Ask, Deny};
 
+    /// What is allowed is allowed as the page that it leads to, not as the way it is written.
+    #[test]
+    fn an_allowed_address_has_to_be_one_in_each_spelling() {
+        let rules = ordered(
+            &[("webfetch", "*", Deny), ("webfetch", "https://a.test/public/*", Allow)],
+            false,
+        );
+        for (url, says) in [
+            ("https://a.test/public/x", Allow),
+            ("https://a.test/public/ข่าว", Allow),
+            ("https://a.test/public%2F..%2Fprivate", Deny),
+            ("https://a.test/private", Deny),
+        ] {
+            assert_eq!(
+                rules.says(&Deed::Url(url)).map(|(effect, _)| effect),
+                Some(says),
+                "{url}"
+            );
+        }
+    }
+
     #[test]
     fn the_last_match_wins_for_each_part() {
         let git = ordered(
@@ -298,6 +412,19 @@ mod tests {
             ("edit", "src/*", runs("rm src/a"), true),
             ("edit", "src/*", runs("cat src/a"), false),
             ("webfetch", "example.com", Deed::Url("https://example.com/a"), true),
+            // the same page in other words
+            (
+                "webfetch",
+                "https://example.com/a",
+                Deed::Url("https://example.com/a#top"),
+                true,
+            ),
+            (
+                "webfetch",
+                "https://example.com/*",
+                Deed::Url("https://example.com./a"),
+                true,
+            ),
             (
                 "webfetch",
                 "https://example.com/*",
@@ -310,6 +437,34 @@ mod tests {
                 Deed::Url("https://example.com.evil.test/a"),
                 false,
             ),
+            (
+                "webfetch",
+                "https://a.test/private/*",
+                Deed::Url("https://a.test/%70rivate/x"),
+                true,
+            ),
+            (
+                "webfetch",
+                "https://a.test/private/*",
+                Deed::Url("https://a.test//private/x"),
+                true,
+            ),
+            (
+                "webfetch",
+                "https://a.test/private/*",
+                Deed::Url("https://a.test/public%2F..%2Fprivate/x"),
+                true,
+            ),
+            ("webfetch", "https://ไทย.test/*", Deed::Url("https://ไทย.test/x"), true),
+            ("webfetch", "ไทย.test", Deed::Url("https://xn--o3cw4h.test/x"), true),
+            ("webfetch", "*.ไทย.test", Deed::Url("https://a.ไทย.test/x"), true),
+            (
+                "webfetch",
+                "https://a.test/ข่าว*",
+                Deed::Url("https://a.test/%E0%B8%82%E0%B9%88%E0%B8%B2%E0%B8%A7/1"),
+                true,
+            ),
+            ("webfetch", "https://a.test/ข่าว*", Deed::Url("https://a.test/x"), false),
             ("websearch", "*secret*", Deed::Search("a secret b"), true),
             ("skill", "pdf*", Deed::Skill("pdf-tools"), true),
             ("subagent", "lead", agents(&[&["x1", "coder"], &["x2", "lead"]]), true),

@@ -42,6 +42,7 @@ pub fn screen() -> Screen {
         language: waja_app::language::Language::English,
         folder: format!("{HOME}/Waja"),
         compact_at: None,
+        efforts: Default::default(),
         background: Default::default(),
         every: false,
         allow_all_full_access: false,

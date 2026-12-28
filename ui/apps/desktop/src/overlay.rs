@@ -881,7 +881,7 @@ impl Glass {
                     }
                     let _ = self.app.set_menu([]);
                 }
-                self.kept.settings = settings;
+                self.kept.settings = *settings;
                 self.keep();
             }
             Do::KeepPlaces(places) => {

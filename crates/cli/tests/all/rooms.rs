@@ -368,19 +368,24 @@ impl App {
     fn attach(&mut self, number: u64, agent: &str) {
         let of = agent.to_string();
         self.until("held", |app| app.held(&of).is_some());
-        let held = self.held(agent).unwrap();
-        self.link.say(&ToKeeper::Attach {
-            number,
-            key: held.key,
-            at: held.at,
-        });
-        self.until("attached", |app| {
-            app.heard.iter().any(|line| match line {
-                FromKeeper::Caught { number: at, .. } => *at == number,
-                FromKeeper::Moved { .. } => panic!("it has moved"),
-                _ => false,
-            })
-        });
+        let Held { key, mut at, .. } = self.held(agent).unwrap();
+        // one that works may have said more since it was told of: it is asked for again, as the app does
+        loop {
+            let heard = self.heard.len();
+            self.link.say(&ToKeeper::Attach { number, key, at });
+            let answer = |app: &App| {
+                app.heard[heard..].iter().find_map(|line| match line {
+                    FromKeeper::Caught { number: of, .. } if *of == number => Some(None),
+                    FromKeeper::Moved { number: of, at } if *of == number => Some(Some(*at)),
+                    _ => None,
+                })
+            };
+            self.until("attached", |app| answer(app).is_some());
+            match answer(self).unwrap() {
+                Some(now) => at = now,
+                None => return,
+            }
+        }
     }
 
     fn held(&self, agent: &str) -> Option<Held> {
@@ -832,13 +837,7 @@ fn a_member_that_works_is_let_go_and_not_closed() {
     stage.says("ann", vec![held]);
     app.say("เริ่ม", &["ann"]);
     app.until_works("ann");
-    app.until("held", |app| app.held("ann").is_some());
-    let key = app.held("ann").unwrap().key;
-    app.link.say(&ToKeeper::Attach {
-        number: 3,
-        key,
-        at: app.held("ann").unwrap().at,
-    });
+    app.attach(3, "ann");
     app.link.say(&ToKeeper::Close { number: 3 });
     app.until("let go", |app| {
         app.heard

@@ -118,6 +118,8 @@ fn launch(
     let app = boot::boot(boot, table, extra).expect("boot");
     let model = Rc::new(CassetteTransport::new(script("POST", URL, replies)));
     llm::set_transport(&app, model.clone() as Rc<dyn Transport>);
+    // no test reaches the web
+    llm::set_web_transport(&app, Rc::new(CassetteTransport::new(script("GET", "", Vec::new()))));
     (app, model)
 }
 

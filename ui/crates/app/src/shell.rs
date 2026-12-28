@@ -62,6 +62,8 @@ pub struct Settings {
     pub allow_all_full_access: bool,
     /// User-selected percentage. None uses the core default or configuration.
     pub compact_at: Option<u8>,
+    /// How hard a model is to think, by `provider/model`, as the user last chose it. A new chat goes on with it.
+    pub efforts: BTreeMap<String, String>,
     pub permissions: waja_protocol::Permissions,
     pub background: Background,
     /// Whether the user knows that Waja asks before the tools of apps are used. It did not always do so.
@@ -69,6 +71,9 @@ pub struct Settings {
     /// Whether the user has confirmed the folder. It was made then; before, it may not be there.
     pub made: bool,
 }
+
+/// How hard a model can be asked to think. Without one of them that is left to the model.
+pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 
 /// Settings that the program with the app could not read, or not all of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -798,6 +803,7 @@ impl Shell {
                     self.compose = options;
                 }
             }
+            Action::SetEffort { slot, effort } => self.set_effort(slot, effort),
             Action::Type { slot, text } => self.types(slot.map_or(Field::New, Field::Chat), text, way),
             Action::TypeIsland { text } => self.types(Field::Island, text, way),
             Action::Send { from } => self.send(from, way),
@@ -858,8 +864,9 @@ impl Shell {
             Action::Compact { slot } => {
                 if self.can_compact(slot) {
                     let window = self.context_window(slot, crate::chat::From::Window);
+                    let effort = self.kept_effort(Some(slot)).map(String::from);
                     if let Some(chat) = self.writable_mut(slot) {
-                        chat.compact(window, way);
+                        chat.compact(window, effort, way);
                     }
                 }
             }

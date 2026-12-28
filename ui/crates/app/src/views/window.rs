@@ -289,6 +289,7 @@ impl Default for Screen {
             language: crate::language::Language::English,
             folder: String::new(),
             compact_at: None,
+            efforts: Default::default(),
             background: Default::default(),
             every: false,
             allow_all_full_access: false,

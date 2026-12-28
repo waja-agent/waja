@@ -144,6 +144,36 @@ const __wajaBind = (() => {
       return new RegExp(re+"$").test(name)
     }
   }
+  const TEXT = ["length","at","charAt","concat","endsWith","includes","indexOf","lastIndexOf","match","matchAll",
+    "replace","replaceAll","search","slice","split","startsWith","substring","toLowerCase","toUpperCase","trim","toString"]
+  const answer = res => {
+    const text=String(res.body ?? "")
+    const page={...res,ok:res.status>=200 && res.status<300,text:async()=>text,bytes:async()=>toBytes(text),
+      arrayBuffer:async()=>toBytes(text).buffer,
+      json:async()=>{
+        try { return JSON.parse(text) }
+        catch { throw SyntaxError(`${res.url} answered ${res.status} with no JSON: ${text.slice(0,200)}`) }
+      }}
+    // a script that asks for text often takes the page for it, so it can be used as one
+    for (const name of TEXT) {
+      const value=typeof text[name]==="function" ? (...args)=>text[name](...args) : text[name]
+      Object.defineProperty(page,name,{value,enumerable:false,configurable:true,writable:true})
+    }
+    pages.set(page,text)
+    return page
+  }
+  // that of the engine gives an object back as it is, and so a page and not what is in it
+  const pages=new WeakMap(), parse=JSON.parse
+  // Without the text at that place, a script is only mended by guesses.
+  const read = (text,...rest) => {
+    try { return parse(text,...rest) }
+    catch (e) {
+      const all=String(text), [,place,token]=/position (\d+)|token: '(.+)'/.exec(e.message) ?? []
+      const at=Math.max(0,(place ? Number(place) : token ? all.indexOf(token) : 0)-40)
+      throw SyntaxError(`${e.message}: ${all.slice(at,at+200)}`)
+    }
+  }
+  JSON.parse = (text,...rest) => read(pages.has(text) ? pages.get(text) : text,...rest)
   return ({id, catalog, servers, inputs:data}) => {
     const tools=Object.create(null)
     for (const item of catalog) {
@@ -159,6 +189,17 @@ const __wajaBind = (() => {
       if (!Object.hasOwn(tools, name)) tools[name] = ns
       if (!(name in tools.mcp)) tools.mcp[name] = ns
     }
+    const get = async (url, opts={}) => {
+      // it stands in the list of the tools too, and they take one object
+      if (typeof url?.url === "string") { opts={...url,...opts}; url=url.url }
+      const body=handles.has(opts.body)?await opts.body.text():opts.body
+      const ask=url=>send("fetch",{url:String(url),method:opts.method ?? "GET",body,headers:opts.headers,format:opts.format})
+      let res=await ask(url)
+      // where a page has moved to is asked for anew, so the permission rules judge that address too
+      for (let moves=0;res.location && moves<5;moves++) res=await ask(res.location)
+      return answer(res)
+    }
+    if (tools.fetch) tools.fetch = get
     // The host only hears of a search, to show it. Whatever becomes of that, the search goes on.
     const tell = args => {
       try { return sync("search",args) } catch { return null }
@@ -190,12 +231,30 @@ const __wajaBind = (() => {
       } while (cursor)
       return results
     }
+    // A program has no clock that wakes it: for time to pass it asks Waja, as for all that is outside.
+    const sleep = async time => {
+      await send("sleep",{ms:Math.max(0,time instanceof Date ? time-Date.now() : Number(time) || 0)})
+    }
+    // Of timers that are over at once, as after a long call, Waja may tell the later one first: each runs
+    // those that were due before it.
+    const timers = new Map()
+    let last = 0
+    const setTimeout = (run,ms,...args) => {
+      const timer = ++last, at = Date.now()+Math.max(0,Number(ms) || 0)
+      timers.set(timer,{timer,at,run:()=>run(...args)})
+      sleep(ms).then(()=>{
+        const due = [...timers.values()].filter(t => t.at < at || (t.at === at && t.timer <= timer))
+        due.sort((a,b) => a.at-b.at || a.timer-b.timer)
+        for (const t of due) if (timers.delete(t.timer)) t.run()
+      })
+      return timer
+    }
+    const clearTimeout = timer => { timers.delete(timer) }
+    // A model often leaves out `tools.`, so the names stand alone too. What the script calls so itself stays.
+    for (const {name} of catalog) if (!(name in globalThis)) globalThis[name] = args => globalThis.tools[name](args)
     Object.assign(globalThis, {sessionID:id,inputs:data,tools,search,print,
-      Bun:{file,write:put,Glob},
-      fetch: async (url, opts={}) => {
-        const res=await send("fetch",{url,method:opts.method ?? "GET",body:handles.has(opts.body)?await opts.body.text():opts.body,headers:opts.headers})
-        return {...res,ok:res.status>=200 && res.status<300,text:async()=>res.body,json:async()=>JSON.parse(res.body),bytes:async()=>toBytes(res.body),arrayBuffer:async()=>toBytes(res.body).buffer}
-      }
+      Bun:{file,write:put,Glob,sleep},
+      fetch: get,setTimeout,clearTimeout
     })
   }
 })()

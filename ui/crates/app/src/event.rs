@@ -105,6 +105,12 @@ pub enum Action {
         slot: Option<Slot>,
         options: waja_protocol::Compose,
     },
+    /// How hard the model of a draft is to think. New chats with that model go on with it. `None` leaves it
+    /// to the model.
+    SetEffort {
+        slot: Option<Slot>,
+        effort: Option<String>,
+    },
     /// The text of a field is this now. Without a slot it is the field of a chat that is not there
     /// yet.
     Type {

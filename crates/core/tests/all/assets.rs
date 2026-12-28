@@ -36,7 +36,10 @@ fn assets_name_no_other_product() {
     assert_eq!(providers.keys().next().unwrap(), "litellm");
     assert!(!providers.contains_key("a0"));
     assert!(providers["openrouter"].get("headers").is_none());
-    assert_eq!(providers["litellm"]["keep"], serde_json::json!(["thinking_blocks"]));
+    assert_eq!(
+        providers["litellm"]["keep"],
+        serde_json::json!(["thinking_blocks", "reasoning_content"])
+    );
     assert_eq!(providers["litellm"]["cache"], "cache_control");
     assert_eq!(providers["waja-zen"]["headers"]["x-opencode-session"], "$WAJA_SESSION");
     assert_eq!(providers["waja-go"]["headers"]["x-opencode-session"], "$WAJA_SESSION");
@@ -49,8 +52,8 @@ fn assets_name_no_other_product() {
 #[test]
 fn a_change_of_the_assets_raises_the_version() {
     const PINNED: (&str, &str) = (
-        "0.2.7",
-        "bba7f1e7062e8e42dc9c46cf3d7f583954f5e4081b5336bf47d7deff80744d28",
+        "0.2.8",
+        "4f797ac973c767eee5573a013979d9ee9c7caf7edc4003040e433ca31f8a95d3",
     );
     let mut all = Vec::new();
     for (path, text) in FILES.iter().chain(LIBRARY) {

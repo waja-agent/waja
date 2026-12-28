@@ -31,6 +31,7 @@ impl Drive {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             compact_at: None,
+            efforts: Default::default(),
             background: Default::default(),
             every: false,
             allow_all_full_access: false,

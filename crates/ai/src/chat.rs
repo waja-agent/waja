@@ -54,10 +54,16 @@ fn wire_messages(request: &Request) -> Vec<Message> {
 }
 
 /// Puts `cache_control` on the last block of a message; a text becomes one block. A message
-/// without content is left alone.
+/// without content is left alone. The text of a tool result stays a text, with the marker beside it:
+/// the next request sends it without the marker, and a gateway that caches what it has read finds it
+/// again only in the same form.
 fn mark_cache(message: &mut Message) {
     let mark = json!({"type": "ephemeral"});
+    let tool = message.get("role").and_then(Value::as_str) == Some("tool");
     match message.get_mut("content") {
+        Some(Value::String(text)) if tool && !text.is_empty() => {
+            message.insert("cache_control".into(), mark);
+        }
         Some(Value::String(text)) if !text.is_empty() => {
             let block = json!({"type": "text", "text": text.as_str(), "cache_control": mark});
             message.insert("content".into(), Value::Array(vec![block]));

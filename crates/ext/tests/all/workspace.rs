@@ -97,6 +97,114 @@ fn litellm_keeps_alias_and_receives_the_qwen4_profile() {
     );
 }
 
+/// What `util.inspect` of Node prints, as Playwright calls it.
+const PRINTED: &str = r#"{
+  title: 'ร้าน',
+  rating: undefined,
+  'data-x': "b'",
+  q: '"',
+  both: `"'`,
+  long: 'first line of the page, undefined: it\'s 1\n' +
+    'second line of the page that goes on for more than eighty',
+  n: [
+    -1.5,
+    undefined,
+    {
+      a: undefined
+    }
+  ],
+  e: [],
+  o: {},
+  esc: '\x1B\t\\'
+}"#;
+
+/// Playwright tells the data of a page under a heading, with the script after it, and not even as JSON when a
+/// value is undefined. A model once took fourteen steps to find that out.
+#[test]
+fn a_script_reads_the_data_in_the_answer_of_a_server() {
+    let ran = "### Ran Playwright code\n```js\nawait page.evaluate('() => ({\"a\": 1})');\n```";
+    let texts = [
+        format!("### Result\n{{\n  \"name\": \"ร้าน\",\n  \"n\": [\n    1\n  ]\n}}\n{ran}"),
+        format!("### Result\n{PRINTED}\n{ran}"),
+        format!("### Result\n{}\n{ran}", json!(json!({"a": [1]}).to_string())),
+        r#"{"plain": true}"#.to_string(),
+        "### Error\nno such page".to_string(),
+    ];
+    let mut command = [
+        "/bin/sh",
+        "-c",
+        r#"while IFS= read -r line; do
+        id=$(printf %s "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+        case "$line" in
+          *server/discover*) r='{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}';;
+          *tools/list*) r='{"tools":[{"name":"look","inputSchema":{"type":"object"}}]}';;
+          *tools/call*) n=$(printf %s "$line" | sed 's/.*"n":\([0-9]*\).*/\1/'); eval "r=\${$n}";;
+        esac
+        printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+    done"#,
+        "sh",
+    ]
+    .map(String::from)
+    .to_vec();
+    command.extend(texts.map(|text| json!({"content":[{"type":"text","text":text}]}).to_string()));
+    let t = start(
+        vec![],
+        json!({"code_mode":{"full":true},"mcp":{"servers":{"local":{"type":"local","command":command,"timeout":{"startup":2000,"execution":2000}}}}}),
+        None,
+    );
+    run(async {
+        let code = "globalThis.look = async n => (await tools.local.look({n})).data;
+            return [await look(1), await look(2), await look(3), await look(4)]";
+        let read: Value = serde_json::from_str(&call(&t.app, "execute", json!({"code":code})).await).unwrap();
+        let wanted = json!([
+            {"name": "ร้าน", "n": [1]},
+            {
+                "title": "ร้าน", "rating": null, "data-x": "b'", "q": "\"", "both": "\"'", "e": [], "o": {},
+                "long": "first line of the page, undefined: it's 1\nsecond line of the page that goes on for more than eighty",
+                "n": [-1.5, null, {"a": null}], "esc": "\u{1b}\t\\",
+            },
+            {"a": [1]},
+            {"plain": true},
+        ]);
+        assert_eq!(read, wanted);
+        // it stands first, where a model sees it that looks at an answer as a whole
+        let said = call(&t.app, "execute", json!({"code":"return tools.local.look({n:4})"})).await;
+        assert_eq!(
+            said,
+            r#"{"data":{"plain":true},"content":[{"type":"text","text":"{\"plain\": true}"}]}"#
+        );
+        let said = call(
+            &t.app,
+            "execute",
+            json!({"code":"return tools.mcp({server:'local',method:'tools/call',name:'look',arguments:{n:4}})"}),
+        )
+        .await;
+        assert!(said.starts_with(r#"{"data":{"plain":true},"#), "{said}");
+        let said = call(&t.app, "execute", json!({"code":"return tools.local.look({n:5})"})).await;
+        assert_eq!(
+            said,
+            json!({"content":[{"type":"text","text":"### Error\nno such page"}]}).to_string()
+        );
+    });
+}
+
+/// What cannot be read is shown, so that nobody has to guess what it was.
+#[test]
+fn an_error_of_json_shows_the_text() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), None);
+    run(async {
+        let far = "return JSON.parse('['+'1,'.repeat(500)+'here: 2]')";
+        for (code, part) in [
+            ("return JSON.parse('{ title: undefined }')", "{ title: undefined }"),
+            (far, "1,here: 2]"),
+        ] {
+            let said = call(&t.app, "execute", json!({"code":code})).await;
+            assert!(said.contains("invalid JSON") && said.contains(part), "{said}");
+            assert!(said.len() < 600, "{said}");
+        }
+    });
+}
+
 #[test]
 fn direct_mcp_catalog_keeps_names_cursor_and_original_output() {
     let script = r#"while IFS= read -r line; do
@@ -287,10 +395,13 @@ fn native_files_are_scoped_searchable_and_require_current_content() {
         assert_eq!(fs::read_to_string(&path).unwrap(), "abc\nabc\n");
         call(app, "read", json!({"path":name})).await;
         fs::write(&path, "newer").unwrap();
+        // which file it is and what to do now, or the same call comes again
+        let refused = call(app, "write", json!({"path":name,"content":"lost"})).await;
+        assert!(refused.contains("Read the current file"), "{refused}");
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
         assert!(
-            call(app, "write", json!({"path":name,"content":"lost"}))
-                .await
-                .contains("Read the current")
+            refused.contains("Nothing was written. Call read with this path, then write again"),
+            "{refused}"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
     });
@@ -618,6 +729,33 @@ fn typed_steps_project_json_and_fail_before_a_dependent_write() {
         assert_eq!(result, r#"{"revision":72}"#);
         assert_eq!(fs::read_to_string(file).unwrap(), "jade");
     });
+}
+
+/// Code Mode offers a `timeout`, so a program of steps takes it too: it is the time of its commands.
+#[test]
+fn the_time_of_a_program_of_steps_is_that_of_its_commands() {
+    let t = start(vec![], json!({}), None);
+    t.app.set_env("PATH", Some("/usr/bin:/bin"));
+    let program = |command: &str, args: Value, timeout: i64| {
+        let note = format!("{command} {args}");
+        let mut step = json!({"command":command});
+        step.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+        json!({"steps":[
+            {"as":"note","tool":"write","args":{"path":"note","content":note}},
+            {"as":"run","tool":"terminal","args":step}
+        ],"timeout":timeout})
+    };
+    run(async {
+        let told = call(&t.app, "execute", program("echo quick", json!({}), 900_000)).await;
+        assert!(told.contains("quick"), "{told}");
+        let told = call(&t.app, "execute", program("sleep 20", json!({}), 1)).await;
+        assert!(told.contains("Still running after 1s"), "{told}");
+        // its own comes first
+        let own = json!({"session":1,"wait_seconds":2});
+        let told = call(&t.app, "execute", program("sleep 20", own, 1)).await;
+        assert!(told.contains("Still running after 2s"), "{told}");
+    });
+    chat::end(&t.app).unwrap();
 }
 
 #[test]
@@ -1364,6 +1502,99 @@ fn older_provider_ids_keep_the_original_service_and_secrets() {
     assert_eq!(p.url, "https://opencode.ai/inference/go/openai/v1");
 }
 
+/// A model asks a script for a text to work with, so it gets the text itself: no numbers, no head, and all of it.
+#[test]
+fn a_script_that_asks_for_text_gets_it_as_it_is() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    let lines: Vec<String> = (1..=2500).map(|n| format!("row {n}")).collect();
+    fs::write(app.cwd().join("rows.txt"), lines.join("\n")).unwrap();
+    run(async {
+        let code = "const all = await tools.read({path:'rows.txt', format:'text'});
+            const some = await tools.read({path:'rows.txt', format:'text', offset:2, limit:2});
+            return [all.split('\\n').length, all.slice(0, 5), some]";
+        let told = call(app, "execute", json!({ "code": code })).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&told).unwrap(),
+            json!([2500, "row 1", "row 2\nrow 3"])
+        );
+        let numbered = call(
+            app,
+            "execute",
+            json!({"code": "return await tools.read({path:'rows.txt', limit:1})"}),
+        )
+        .await;
+        assert!(numbered.contains("1: row 1"), "{numbered}");
+        let direct = call(app, "read", json!({"path":"rows.txt","format":"text","limit":1})).await;
+        assert!(direct.contains("1: row 1"), "for the eyes of the model: {direct}");
+    });
+}
+
+#[test]
+fn a_file_that_the_agent_wrote_itself_can_be_written_again() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    run(async {
+        let path = app.cwd().join("out.csv");
+        let write = async |text: &str| call(app, "write", json!({"path":"out.csv","content":text})).await;
+        assert!(write("one\n").await.contains("Snapshot"));
+        assert!(write("two\n").await.contains("Snapshot"), "it knows what stands there");
+        let edit = json!({"path":"out.csv","old_text":"two","new_text":"three"});
+        assert!(call(app, "edit", edit).await.contains("Snapshot"));
+        assert!(
+            write("four\n").await.contains("Snapshot"),
+            "also after a change of its own"
+        );
+
+        fs::write(&path, "of the user\n").unwrap();
+        assert!(write("lost\n").await.contains("Read the current"));
+        let edit = json!({"path":"out.csv","old_text":"user","new_text":"owner"});
+        assert!(call(app, "edit", edit).await.contains("Snapshot"));
+        assert!(
+            write("lost\n").await.contains("Read the current"),
+            "an edit shows only a part of what the user wrote"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "of the owner\n");
+    });
+}
+
+#[test]
+fn a_script_finds_the_tools_by_their_bare_names_too() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    fs::write(app.cwd().join("a.txt"), "one").unwrap();
+    run(async {
+        let code = async |code: &str| call(app, "execute", json!({ "code": code })).await;
+        assert_eq!(
+            code("return await read({path:'a.txt', format:'text'})").await,
+            "\"one\""
+        );
+        assert_eq!(code("return await glob({pattern:'*.txt'})").await, "\"a.txt\"");
+        assert_eq!(
+            code("const glob = 5; return glob").await,
+            "5",
+            "a script may use the name"
+        );
+        assert_eq!(code("return glob").await, "5", "and keeps it");
+    });
+}
+
+#[test]
+fn a_timeout_of_the_terminal_is_how_long_the_call_stays() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    run(async {
+        for timeout in [json!(120_000), json!("90000"), json!(60), json!(9_000_000)] {
+            let told = call(app, "terminal", json!({"command":"echo here","timeout":timeout})).await;
+            assert!(told.contains("here") && !told.contains("Unsupported"), "{told}");
+        }
+        for wrong in [json!("soon"), json!(-1), json!(0)] {
+            let told = call(app, "terminal", json!({"command":"echo here","timeout":wrong})).await;
+            assert!(!told.contains("here"), "{wrong}: {told}");
+        }
+    });
+}
+
 #[test]
 fn javascript_repl_roundtrips_tools_values_and_constraints() {
     let t = start(vec![], json!({}), None);
@@ -1509,6 +1740,102 @@ fn local_mcp_discovers_reuses_and_restricts_tools() {
     })
 }
 
+/// A model that is not told what went wrong can only try again, and a browser that is shut for it has lost its page.
+#[test]
+fn what_a_server_says_of_a_failure_is_told_and_the_server_stays() {
+    let script = r#"while IFS= read -r line; do
+        id=${line#*\"id\":}; id=${id%%[,\}]*}
+        case "$line" in
+          *server/discover*) printf '{"jsonrpc":"2.0","id":%s,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}\n' "$id";;
+          *refused*) n=$((n+1)); printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"time must be a number"}}\n' "$id";;
+          *failed*) n=$((n+1)); printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"no element matches h1.name"}]}}\n' "$id";;
+          *spilled*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"no user %s"}}\n' "$id" "$PASS";;
+          *leaked*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"bad key pear-tree-9"}}\n' "$id";;
+          *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"before: %s"}]}}\n' "$id" "$n";;
+        esac
+    done"#;
+    let t = start(
+        vec![],
+        json!({"mcp":{"servers":{"box":{"type":"local","command":["/bin/sh","-c",script],"key":"pear-tree-9",
+            "environment":{"PASS":"$PLUM"}}}}}),
+        None,
+    );
+    t.app.set_env("PLUM", Some("plum-stone-4"));
+    run(async {
+        let go =
+            async |name: &str| call(&t.app, "mcp", json!({"server":"box","method":"tools/call","name":name})).await;
+        let told = go("refused").await;
+        assert!(
+            told.starts_with("Error:") && told.contains("time must be a number"),
+            "{told}"
+        );
+        let told = go("failed").await;
+        assert!(
+            told.starts_with("Error:") && told.contains("no element matches h1.name"),
+            "{told}"
+        );
+        let told = go("look").await;
+        assert!(told.contains("before: 2"), "it is the same server: {told}");
+        for (name, secret) in [("leaked", "pear-tree-9"), ("spilled", "plum-stone-4")] {
+            let told = go(name).await;
+            assert!(told.starts_with("Error:") && !told.contains(secret), "{told}");
+        }
+    });
+}
+
+/// A run lost ten minutes to addresses that the model had shortened: every page came back empty, and its
+/// script waited out each of them.
+#[test]
+fn a_model_is_told_to_keep_addresses_whole_and_to_stop_at_the_first_empty_page() {
+    let t = start(
+        vec![chat_text("ok")],
+        json!({"model":"qwen4-max","code_mode":{"full":true}}),
+        None,
+    );
+    run(async { agent::turn(&t.app, "find shops").await.unwrap() });
+    let body = t.model.requests()[0].body.clone().unwrap();
+    let told = body["messages"].to_string();
+    assert!(told.contains("exactly as the page gave it"), "{told}");
+    let tools = body["tools"].as_array().unwrap();
+    let execute = tools.iter().find(|tool| tool["function"]["name"] == "execute").unwrap()["function"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(execute.contains("first item that stays empty"), "{execute}");
+}
+
+/// A page needs a moment to load, and a script that cannot wait for it fails or computes until it is stopped.
+#[test]
+fn a_script_can_wait() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), None);
+    run(async {
+        let go = async |code: &str| call(&t.app, "execute", json!({"code":code,"timeout":60000})).await;
+        for wait in ["Bun.sleep(400)", "new Promise(done => setTimeout(done, 400))"] {
+            let code = format!("const begun = Date.now(); await {wait}; Date.now() - begun");
+            let took: u64 = go(&code).await.parse().unwrap();
+            assert!((390..10000).contains(&took), "{wait}: {took}");
+        }
+        let order = "const said = []; setTimeout(() => said.push('late'), 500); setTimeout(name => said.push(name), 100, 'early');
+            const off = setTimeout(() => said.push('never'), 50); clearTimeout(off);
+            await Bun.sleep(900); said.join()";
+        assert_eq!(go(order).await, "\"early,late\"");
+        // the same when both are over by the time that a call is done
+        let order =
+            "const heard = []; setTimeout(() => heard.push('late'), 200); setTimeout(() => heard.push('early'), 100);
+            await tools.terminal({command: 'sleep 0.6'}); await Bun.sleep(50); heard.join()";
+        assert_eq!(go(order).await, "\"early,late\"");
+        // a limit that is not reached holds nobody up
+        let begun = std::time::Instant::now();
+        let race = "const late = new Promise((_, fail) => setTimeout(() => fail(Error('late')), 45000));
+            await Promise.race([tools.glob({pattern: '*'}).then(() => 'found'), late])";
+        assert_eq!(go(race).await, "\"found\"");
+        assert!(begun.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(go("1 + 1").await, "2");
+        // and nobody waits for ever
+        let told = go("await Bun.sleep(3600000)").await;
+        assert!(told.contains("10 minutes"), "{told}");
+    });
+}
+
 #[test]
 fn legacy_mcp_uses_server_version_and_reconnects_without_replaying_mutations() {
     use std::rc::Rc;
@@ -1580,10 +1907,10 @@ fn javascript_blocks_are_literal_and_limits_stop_stale_programs() {
         let error = call(
             &t.app,
             "execute",
-            json!({"code":"await fetch('https://example.invalid/path')"}),
+            json!({"code":"await fetch('https://example.invalid/path', {method: 'POST'})"}),
         )
         .await;
-        assert!(error.contains("not enabled"), "{error}");
+        assert!(error.contains("code_mode.fetch_origins"), "{error}");
         let result = call(
             &t.app,
             "execute",
@@ -2119,6 +2446,52 @@ fn modern_http_shares_across_projects_and_carries_validated_parameter_headers() 
         let _ = call(&other, "mcp", json!({"server":"svc","method":"tools/list"})).await;
         assert_eq!(server.requests().len(), 5);
     })
+}
+
+/// Waja looks the tool up by itself there, and finds that there is none.
+#[test]
+fn a_wrong_name_is_answered_with_the_tools_of_a_server_over_http() {
+    use std::rc::Rc;
+    use waja_ai_replay::{CassetteTransport, Reply, script};
+    let reply = |id, result: Value| Reply {
+        status: 200,
+        headers: Default::default(),
+        cut: None,
+        body: json!({"jsonrpc":"2.0","id":id,"result":result}).to_string(),
+    };
+    let ask = |names: &[String]| {
+        let t = start(
+            vec![],
+            json!({"mcp":{"servers":{"svc":{"type":"remote","url":"https://example.test/mcp","protocol":"2026-07-28"}}}}),
+            None,
+        );
+        let discovery = json!({"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}});
+        let tools: Vec<Value> = names
+            .iter()
+            .map(|name| json!({"name":name,"inputSchema":{"type":"object"}}))
+            .collect();
+        let tools = json!({"tools":tools});
+        // the connection is the same one for the second list
+        let server = Rc::new(CassetteTransport::new(script(
+            "POST",
+            "https://example.test/mcp",
+            vec![reply(0, discovery), reply(2, tools.clone()), reply(3, tools)],
+        )));
+        waja_ext::llm::set_transport(&t.app, server);
+        let wrong = json!({"server":"svc","method":"tools/call","name":"look_up"});
+        run(call(&t.app, "mcp", wrong))
+    };
+    let told = ask(&["lookup".into()]);
+    assert!(told.contains("look_up"), "{told}");
+    assert!(told.ends_with("\nThe tools of svc are: lookup"), "{told}");
+    // a server with hundreds of them does not fill the chat
+    let many: Vec<String> = (0..400).map(|n| format!("tool_with_a_long_name_{n:03}")).collect();
+    let told = ask(&many);
+    assert!(told.contains("tool_with_a_long_name_000, tool_with"), "{told}");
+    assert!(
+        told.len() < 3500 && told.contains(" more (tools/list has all)"),
+        "{told}"
+    );
 }
 
 #[test]

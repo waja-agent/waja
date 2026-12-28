@@ -54,7 +54,7 @@ pub enum Do {
     /// The window comes to the front, wherever it is.
     Window,
     /// These are the settings when the app starts again.
-    Keep(Settings),
+    Keep(Box<Settings>),
     KeepPlaces(Places),
     /// Nothing of the app is seen any more. It ends as soon as its programs have.
     Leave,
@@ -426,7 +426,7 @@ impl Desk {
                     port.keep(&settings.background.keeper);
                     port.allows(&settings.rights());
                 }
-                out.push(Do::Keep(settings));
+                out.push(Do::Keep(Box::new(settings)));
             }
             (Effect::Copy(text), _) => out.push(Do::Copy(text)),
             (Effect::ShowWindow, _) => out.push(Do::Window),

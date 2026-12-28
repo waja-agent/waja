@@ -14,6 +14,29 @@ globalThis.__waja = (() => {
     if(!ok) throw Error(data)
     return data
   }
+  // A value as Node prints it, which Playwright does when one in it is undefined: made JSON.
+  const quote = body => '"'+body.replace(/\\x(..)|\\(['`])|\\.|"/g,
+    (all,hex,mark) => hex ? "\\u00"+hex : mark ?? (all==='"' ? '\\"' : all))+'"'
+  const printed = text => text.replace(
+    /'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`|[A-Za-z_$][\w$]*(?=:)|\bundefined\b/g,
+    (all,a,b,c) => {
+      const body=a ?? b ?? c
+      return body!==undefined ? quote(body) : all==="undefined" ? "null" : `"${all}"`
+    }).replace(/" \+\n\s*"/g,"")
+  const parsed = text => { try { return JSON.parse(text) } catch {} }
+  // The data in what a tool of a server answered goes first, where a model sees it: left to cut it out of the
+  // text, it takes many steps, and in the end types what it read. That of Playwright is under a heading.
+  function withData(said) {
+    let data=said?.structuredContent
+    if(data===undefined && Array.isArray(said?.content)) {
+      const text="\n"+said.content.map(c=>c?.text ?? "").join("\n"), head="\n### Result\n", at=text.indexOf(head)
+      const body=at<0 ? text : text.slice(at+head.length).split("\n### ")[0]
+      data=parsed(body) ?? (at<0 ? undefined : parsed(printed(body)))
+      // what a function gave as JSON of its own is a string in there
+      if(typeof data==="string") data=parsed(data) ?? data
+    }
+    return data===undefined || data===null ? said : {data,...said}
+  }
   function dispatch(invoke) {
     return Host.durableFn({
       start(args,call) { return describe(invoke(...args),call.key) },
@@ -21,7 +44,8 @@ globalThis.__waja = (() => {
         if(replies.has(request.id)) {
           const reply=replies.get(request.id)
           replies.delete(request.id)
-          return answer(reply)
+          const said=answer(reply)
+          return request.tool==="mcp" && request.args.method==="tools/call" ? withData(said) : said
         }
         return new Promise((resolve,reject) => pending.set(request.id,{request,resolve,reject}))
       },

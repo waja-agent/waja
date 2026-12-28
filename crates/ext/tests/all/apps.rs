@@ -636,6 +636,58 @@ fn a_list_leaves_out_what_is_off() {
     }
 }
 
+/// A model that guesses a name and hears only that there is no such tool guesses again.
+#[test]
+fn a_wrong_name_is_answered_with_the_tools_that_there_are() {
+    let script = r#"while IFS= read -r line; do
+        printf '%s\n' "$line" >> "$0"
+        id=${line#*\"id\":}; id=${id%%[,\}]*}
+        case "$line" in
+          *server/discover*) r='"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}';;
+          *page-2*) r='"result":{"tools":[{"name":"page_click"},{"name":"drop"}]}';;
+          *tools/list*) r='"result":{"tools":[{"name":"page_look"}],"nextCursor":"page-2"}';;
+          *page_click*) r='"result":{"isError":true,"content":[{"type":"text","text":"page_click: nothing there"}]}';;
+          *page_look*) r='"error":{"code":1,"message":"the page is gone"}';;
+          *) r='"result":{"isError":true,"content":[{"type":"text","text":"Tool \"page_open\" not found"}]}';;
+        esac
+        printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$r"
+    done"#;
+    let desk = Desk::new();
+    let command = json!(["/bin/sh", "-c", script, desk.log]);
+    let spec = json!({"type": "local", "command": command});
+    let config = json!({"code_mode": {"full": true}, "mcp": {"servers": {"box": spec}}});
+    let t = start(vec![], config, None);
+    apps::change(&t.app, "box", &apps::address(&spec), |entry| {
+        entry.levels.insert("drop".into(), Level::Off);
+        Ok(())
+    })
+    .unwrap();
+    run(async {
+        let go = async |name: &str, args: Value| {
+            let call = json!({"function": {"name": name, "arguments": args.to_string()}});
+            tools::run(&t.app, call).await.unwrap()
+        };
+        let tool = |name: &str| json!({"server": "box", "method": "tools/call", "name": name});
+        // what is wrong with a tool that is there needs no list
+        let told = go("mcp", tool("page_look")).await;
+        assert!(
+            told.contains("the page is gone") && !told.contains("page_click"),
+            "{told}"
+        );
+        assert_eq!(desk.calls("tools/list"), 0);
+        let told = go("mcp", tool("page_open")).await;
+        assert!(told.contains(r#"Tool "page_open" not found"#), "{told}");
+        assert!(
+            told.ends_with("\nThe tools of box are: page_look, page_click"),
+            "{told}"
+        );
+        let told = go("execute", json!({"code": "await tools.box.page_open({})"})).await;
+        assert!(told.contains("The tools of box are: page_look, page_click"), "{told}");
+        let told = go("mcp", tool("page_click")).await;
+        assert!(told.ends_with("page_click: nothing there"), "{told}");
+    });
+}
+
 #[test]
 fn another_kind_of_request_follows_the_rule_for_unknown_tools() {
     let read = json!({"server": "box", "method": "resources/read", "uri": "notes:///one"});
