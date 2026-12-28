@@ -7,7 +7,8 @@ use waja_protocol::{
 };
 
 use super::{
-    Action, Effect, Event, FOLDER, Incoming, Page, Play, Screen, Stage, Sure, Tie, Tied, View, agents, begin, kept,
+    Action, Effect, Event, FOLDER, Incoming, Page, Play, Screen, Stage, Sure, TeamView, Tie, Tied, View, agents, begin,
+    kept,
 };
 use crate::port::{RoomNews, RoomsIn};
 use crate::views::room;
@@ -243,8 +244,8 @@ pub fn room(s: &mut Screen) {
     );
 }
 
-/// The team of an agent of the room on a page of its own, with what was said in the room beside it.
-pub fn team(s: &mut Screen) {
+/// The room with a team that an agent of it has sent out.
+fn with_team(s: &mut Screen) -> Play<'_> {
     let (mut p, sales) = with_rooms(s);
     p.opens(&sales, talk());
     p.does(vec![now("designer", Doing::Works, None, 0)]);
@@ -264,10 +265,39 @@ pub fn team(s: &mut Screen) {
             .to_owned(),
     ];
     p.goes_on(held("m-designer", "designer"), before, &lines.join("\n"));
+    p
+}
+
+/// That team in the room itself.
+pub fn team_there(s: &mut Screen, view: TeamView) {
+    let slot = with_team(s).slot;
+    crate::views::crew::stands(s, Some(slot), view);
+}
+
+/// That team on a page of its own, with what was said in the room beside it.
+pub fn team(s: &mut Screen) {
+    let mut p = with_team(s);
     p.act(Action::Page(Page::Chat));
     p.s.studio.dashboard = crate::views::dashboard::Options::about(Some(p.slot), None);
     p.s.studio.page = Some(View::Dashboard);
     p.s.crew.stage = Some(Stage::Board);
+}
+
+/// The settings of the room beside it, with those that can be added, while two agents have something to do.
+pub fn settings(s: &mut Screen) {
+    room(s);
+    room::settings::opened(s);
+}
+
+/// The room is quiet, and something is suggested for the field.
+pub fn follow_up(s: &mut Screen) {
+    let (mut p, sales) = with_rooms(s);
+    let mut lines = talk();
+    let last = lines.len() as u64;
+    lines[last as usize - 1].kind = LineKind::Reply;
+    p.opens(&sales, lines);
+    let next = "ขอรายชื่อสาขาที่ต่ำกว่าเป้า พร้อมยอดที่ขาด".to_owned();
+    p.s.suggests(crate::views::window::Talk::Room("r1".into()), last, next);
 }
 
 /// The names that can be called, with one that is picked.

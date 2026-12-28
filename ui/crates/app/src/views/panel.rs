@@ -17,6 +17,8 @@ pub enum Tab {
     Files,
     Browser,
     Context,
+    /// The settings of the room.
+    Room,
 }
 
 mod preview;
@@ -69,17 +71,28 @@ impl Screen {
         self.beside.under = true;
     }
 
+    /// The settings of a room, where a chat has its files. Those are there again beside the chat.
+    pub(super) fn shows_room_panel(&mut self) {
+        let of_chat = self.studio.panel.filter(|tab| matches!(tab, Tab::Files | Tab::Browser));
+        let folded = of_chat.or(self.studio.panes.folded);
+        self.select_panel(Tab::Room);
+        self.studio.panes.folded = folded;
+        self.studio.panes.full = false;
+    }
+
     /// The panel that is seen beside the page. It takes turns with an open thread: what was opened last lies
-    /// over the other one. A room has none but for a file, or for the changes of a turn.
+    /// over the other one. A room has its settings, and a file or the changes of a turn.
     pub(super) fn panel_here(&self) -> Option<Tab> {
         let tab = self.studio.panel?;
         let under = self.beside.under;
         let seen = match self.shell.page() {
             crate::shell::Page::Chat => {
                 let is_seen = tab != Tab::Context || super::context::visible(self);
-                in_chat(self) && is_seen && (under || self.shell.open_thread().is_none())
+                in_chat(self) && tab != Tab::Room && is_seen && (under || self.shell.open_thread().is_none())
             }
-            crate::shell::Page::Room => under && tab == Tab::Files && self.studio.open.is_some(),
+            crate::shell::Page::Room => {
+                under && (tab == Tab::Room || (tab == Tab::Files && self.studio.open.is_some()))
+            }
             _ => false,
         };
         seen.then_some(tab)
@@ -94,15 +107,23 @@ impl Screen {
     }
 
     fn fold_panel(&mut self) {
+        self.beside.under = false;
+        if self.studio.panel == Some(Tab::Room) {
+            self.studio.panel = None;
+            return; // what a chat has stays as it is
+        }
         self.cancel_control(None);
         self.studio.panes.full = false;
         self.studio.panes.request = None;
         self.studio.panes.folded = self.studio.panel.take().filter(|t| *t != Tab::Context);
-        self.beside.under = false;
     }
 
     pub(super) fn close_panel(&mut self) {
+        let of_room = self.studio.panel == Some(Tab::Room);
         self.fold_panel();
+        if of_room {
+            return;
+        }
         self.studio.panes.folded = None;
         self.studio.open = None;
         self.studio.web = None;
@@ -118,7 +139,7 @@ fn in_room(s: &Screen) -> bool {
 }
 
 fn left_max(s: &Screen, width: f32) -> f32 {
-    let pane = matches!(s.panel_here(), Some(Tab::Files | Tab::Browser)) || s.thread_here().is_some();
+    let pane = matches!(s.panel_here(), Some(Tab::Files | Tab::Browser | Tab::Room)) || s.thread_here().is_some();
     let reserve = if pane { RIGHT_MIN + HANDLE } else { 0. };
     (width - CHAT_MIN - HANDLE - SHELL - reserve).min(420.)
 }
@@ -243,6 +264,7 @@ fn shares(s: &Screen, wide: f32) -> Shares {
         let default = match beside {
             Some(Beside::Tab(Tab::Context)) => (width * 0.465).min(640.),
             Some(Beside::Thread) => (width * 0.38).min(480.),
+            Some(Beside::Tab(Tab::Room)) => (width * 0.36).min(400.),
             _ => (width * 0.42).min(530.),
         };
         s.studio.panes.right.unwrap_or(default).clamp(RIGHT_MIN, max)
@@ -300,6 +322,7 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bo
     });
     let pane = beside.map(|beside| {
         let pane = match beside {
+            Beside::Tab(Tab::Room) => super::room::settings::pane(s, look, !shared, touch),
             Beside::Tab(tab) => pane(s, on, tab, split),
             Beside::Thread => super::room::thread::pane(s, look, (split, high), !shared, touch),
         };
@@ -376,7 +399,7 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
                 .build(),
         );
     let body = match tab {
-        Tab::Context => unreachable!(),
+        Tab::Context | Tab::Room => unreachable!(),
         Tab::Files => match &s.studio.open {
             Some(open) => viewer::view(s, on, open),
             None => files(s, on),

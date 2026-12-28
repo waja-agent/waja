@@ -9,13 +9,14 @@ use waja_protocol::{BoardLine, Doing, LineEnd, LineKind};
 
 use super::{begin, log, small, thread};
 use crate::card;
-use crate::chat::Chat;
+use crate::chat::{Chat, Slot};
 use crate::look::{self, Ground, Look};
-use crate::shell::{Action, RoomView};
+use crate::shell::{Action, Page, RoomView};
+use crate::swarm::Worker;
 use crate::views::parts::{self, Kind, lines, strong};
 use crate::views::still::Place;
 use crate::views::window::Screen;
-use crate::views::{agents, art, choice, dock, side, talk};
+use crate::views::{agents, art, choice, crew, dock, side, talk};
 use crate::words;
 
 /// How wide a face beside a line is, and what stays free behind it.
@@ -74,6 +75,36 @@ fn at_work(s: &Screen, room: &RoomView) -> Vec<String> {
 pub(super) fn members_at_work<'a>(s: &'a Screen, room: &RoomView) -> impl Iterator<Item = &'a Chat> {
     let all = at_work(s, room).into_iter();
     all.filter_map(|agent| chat_of(s, &room.item.id, &agent))
+}
+
+/// The last words of an agent that has nothing to do now: its team stands below them.
+fn last_words<'a>(room: &'a RoomView, agent: &str) -> Option<&'a BoardLine> {
+    let own = |line: &&BoardLine| {
+        let ends = matches!(line.kind, LineKind::Reply | LineKind::Message);
+        ends && line.thread.is_none() && line.from.as_deref() == Some(agent)
+    };
+    room.lines.iter().rev().find(own)
+}
+
+impl Screen {
+    /// The chats whose teams are seen in the room in the window: of those that do something, and of those whose
+    /// last words are there.
+    pub(in crate::views) fn cards_in_room(&self) -> Vec<Slot> {
+        let Some(room) = self.room_here().filter(|_| self.shell.page() == Page::Room) else {
+            return vec![];
+        };
+        let works = at_work(self, &room);
+        let seen = |id: &&String| works.contains(id) || last_words(&room, id).is_some();
+        let all = room.item.agents.iter().filter(seen);
+        all.filter_map(|id| Some(chat_of(self, &room.item.id, id)?.slot))
+            .collect()
+    }
+}
+
+/// The team of an agent, below what it says or does.
+fn team(s: &Screen, on: &Ground, room: &RoomView, agent: &str, wide: f32, touch: bool) -> Option<El> {
+    let chat = chat_of(s, &room.item.id, agent)?;
+    crew::of_member(s, on, chat, wide - FACE - APART, touch)
 }
 
 fn day(line: &BoardLine) -> Option<&str> {
@@ -194,10 +225,26 @@ fn draw(s: &Screen, look: &Look, room: &RoomView, row: &Row, size: (f32, f32), t
             });
             Some(match &line.from {
                 None => said(s, on, line, start),
-                Some(from) => answered(s, on, line, from, start, size.0),
+                Some(from) => {
+                    let answer = answered(s, on, line, from, start, size.0);
+                    let last = last_words(room, from).is_some_and(|last| last.seq == line.seq);
+                    let team = (last && !at_work(s, room).contains(from))
+                        .then(|| team(s, on, room, from, size.0, touch))
+                        .flatten();
+                    match team {
+                        Some(team) => {
+                            let team = el().w_full().pl(FACE + APART).pt(10.).child(team);
+                            col().w_full().child(answer).child(team)
+                        }
+                        None => answer,
+                    }
+                }
             })
         }
-        Row::Now(agent) => Some(now(s, look, room, agent, size)),
+        Row::Now(agent) => {
+            let team = team(s, on, room, agent, size.0, touch);
+            Some(now(s, look, room, agent, size, team))
+        }
     }
 }
 
@@ -340,7 +387,7 @@ pub(super) fn asks(
 }
 
 /// What an agent does now. What it asks the user stands below that, and is answered there.
-fn now(s: &Screen, look: &Look, room: &RoomView, agent: &str, (wide, high): (f32, f32)) -> El {
+fn now(s: &Screen, look: &Look, room: &RoomView, agent: &str, (wide, high): (f32, f32), team: Option<El>) -> El {
     let on = &look.window;
     let lang = on.lang;
     let name = |id: &str| agents::who(s, Some(id), id).0.to_owned();
@@ -377,7 +424,10 @@ fn now(s: &Screen, look: &Look, room: &RoomView, agent: &str, (wide, high): (f32
                 .child(small(why, on.mute))
         }
     };
-    let step = chat.filter(|chat| doing == Doing::Works && chat.works()).map(|chat| {
+    // while its team works the card tells what goes on
+    let hires = team.is_some() && chat.is_some_and(|chat| chat.swarm.workers.iter().any(Worker::active));
+    let own = chat.filter(|chat| doing == Doing::Works && chat.works() && !hires);
+    let step = own.map(|chat| {
         let step = match card::writes(chat) {
             true => lang.text("กำลังตอบ").to_owned(),
             false => parts::honest(&card::doing(lang, chat)),
@@ -389,6 +439,7 @@ fn now(s: &Screen, look: &Look, room: &RoomView, agent: &str, (wide, high): (f32
         .gap(4.)
         .child(head)
         .children(step)
+        .children(team.map(|team| el().w_full().pt(6.).child(team)))
         .children(asks.map(|asks| asks.mt(6.)));
     beside(s, agent, what)
 }

@@ -64,11 +64,9 @@ impl TeamView {
 #[derive(Default)]
 pub(super) struct Crew {
     pub view: TeamView,
-    /// By the keys of the teams whose offices are open in the chat that is shown.
-    floors: BTreeMap<u64, Floor>,
+    /// The offices that are seen, by the chat and the key of their team. That of the sample has no chat.
+    floors: BTreeMap<(Option<Slot>, u64), Floor>,
     pictures: office::Pictures,
-    /// The chat whose offices are shown, and whether it is the sample of the dashboard.
-    shown: Option<(Option<Slot>, bool)>,
     /// How the dashboard shows a team, once the user has chosen it there.
     pub stage: Option<Stage>,
     /// The worker that is told of below, by its chat and its team, once the user has chosen one.
@@ -164,6 +162,63 @@ fn teams<'a>(s: &Screen, chat: &'a Chat) -> impl Iterator<Item = &'a Run> {
     chat.teams().filter(move |run| !rows && is_team(run))
 }
 
+/// The team that a chat has sent out in its last turn.
+fn last_team(chat: &Chat) -> Option<&Run> {
+    let run = chat.teams().next_back().filter(|run| is_team(run))?;
+    let items = &chat.items;
+    let begins = |n: &usize| matches!(items[*n], Item::User { .. } | Item::Heard { .. });
+    let from = (0..items.len()).rev().find(begins).unwrap_or(0);
+    // before its step is there nothing tells where it belongs, and then it has just begun
+    let here = run.key() == u64::MAX || (from..items.len()).any(|n| run.items().any(|own| own == items.number(n)));
+    (here && !(chat.works() && run.over)).then_some(run)
+}
+
+/// The team of an agent, in the room that it works for. As a list it is one line that leads to the whole.
+pub(super) fn of_member(s: &Screen, on: &Ground, chat: &Chat, wide: f32, touch: bool) -> Option<El> {
+    let run = last_team(chat)?;
+    if s.crew.view != TeamView::Rows {
+        return card(s, on, chat, run.key(), wide, touch);
+    }
+    let (slot, team, title) = (chat.slot, run.key(), title(on, run));
+    let counts = counts(on, run, None);
+    let says: Vec<&str> = counts.iter().map(|count| count.says.as_str()).collect();
+    let told = counts.iter().map(|count| {
+        row()
+            .gap(6.)
+            .items_center()
+            .a11y_hidden()
+            .child(dot(count.ink))
+            .child(small(count.says.clone(), on.ink))
+    });
+    let line = row()
+        .key("team-line")
+        .role("button")
+        .label(title.clone())
+        .description(says.join(" "))
+        .focusable(true)
+        .tab_always(true)
+        .w_full()
+        .min_h(36.)
+        .px(12.)
+        .py(6.)
+        .gap(12.)
+        .flex_wrap()
+        .items_center()
+        .radius(look::radius::FIELD)
+        .border(1., on.border())
+        .hover(on.hover())
+        .press(on.press())
+        .on_press(move |s: &mut Screen, tx: &mut Tx| {
+            s.visit(View::Dashboard, tx);
+            s.studio.dashboard.shows(slot, team, None);
+        })
+        .child(strong(title, on.ink))
+        .children(told)
+        .child(el().grow(1.))
+        .child(rune::icon(&icons::NEXT, 14.).color(on.icon_mute()).a11y_hidden());
+    Some(line)
+}
+
 /// Which cards stand in the list of a chat in place of the steps that they tell of.
 pub(super) struct Cards<'a> {
     items: &'a Items,
@@ -244,43 +299,45 @@ impl Screen {
 
 /// Lets everyone in the office go on, and comes back when the next one has something to do.
 pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
+    let slots = s.cards_in_room(); // each of a chat of its own
     let page = s.studio.page.filter(|_| s.shell.page() == Page::Chat);
-    let chat = match page {
-        Some(View::Dashboard) => dashboard::subject(&s.studio.dashboard, &s.shell),
-        _ => s.shell.shown().and_then(|slot| s.shell.chat(slot)),
-    };
-    let shown = chat.map(|chat| chat.slot);
-    let (mut sample, mut open) = (false, vec![]);
+    let mut open: Vec<((Option<Slot>, u64), &Run)> = vec![];
     match page {
         Some(View::Dashboard) if s.crew.stage() == Stage::Office => {
-            if let Some((run, example)) = dashboard::shown(&s.studio.dashboard, chat) {
-                (sample, open) = (example, vec![run]);
-            }
+            let chat = dashboard::subject(&s.studio.dashboard, &s.shell);
+            let shown = dashboard::shown(&s.studio.dashboard, chat);
+            open.extend(shown.map(|(run, sample)| {
+                let of = chat.map(|chat| chat.slot).filter(|_| !sample);
+                ((of, run.key()), run)
+            }));
         }
-        None if s.shell.page() == Page::Chat && s.crew.view == TeamView::Office => {
-            if let Some(chat) = chat {
-                open = teams(s, chat).filter(|run| s.crew.is_open(chat, run)).collect();
+        None if s.crew.view == TeamView::Office => {
+            let shown = s.shell.shown().filter(|_| s.shell.page() == Page::Chat);
+            let whole = shown.into_iter().chain(s.thread_here());
+            for chat in whole.filter_map(|slot| s.shell.chat(slot)) {
+                let all = teams(s, chat).filter(|run| s.crew.is_open(chat, run));
+                open.extend(all.map(|run| ((Some(chat.slot), run.key()), run)));
+            }
+            for chat in slots.into_iter().filter_map(|slot| s.shell.chat(slot)) {
+                let last = last_team(chat).filter(|run| s.crew.is_open(chat, run));
+                open.extend(last.map(|run| ((Some(chat.slot), run.key()), run)));
             }
         }
         _ => {}
     }
     if open.is_empty() {
-        if s.crew.shown.take().is_some() {
+        if !s.crew.floors.is_empty() {
             s.crew.floors.clear();
             s.crew.pictures.release();
         }
         return false;
     }
-    if s.crew.shown != Some((shown, sample)) {
-        s.crew.floors.clear();
-        s.crew.shown = Some((shown, sample));
-    }
-    s.crew.floors.retain(|key, _| open.iter().any(|run| run.key() == *key));
+    s.crew.floors.retain(|key, _| open.iter().any(|(own, _)| own == key));
     let mut changed = false;
-    for run in open {
+    for (key, run) in open {
         // who opens a chat, or a card, finds everyone at its place
-        let still = s.reduced.get() || !s.crew.floors.contains_key(&run.key());
-        let floor = s.crew.floors.entry(run.key()).or_default();
+        let still = s.reduced.get() || !s.crew.floors.contains_key(&key);
+        let floor = s.crew.floors.entry(key).or_default();
         let step = floor.step(run, tx.clock(), still);
         changed |= step.changed;
         if let Some(next) = step.next {
@@ -380,7 +437,10 @@ pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, team: u64, wide: f32, t
     let about = picked.or_else(|| matters(run.workers.iter()));
     let seen = open.then(|| match s.crew.view {
         TeamView::Monitor => monitor(s, on, chat, run, about, inner).key("monitor"),
-        _ => office(s, on, run, about.map(|w| w.id), |_| true, Pick::Card(slot), inner).key("office"),
+        _ => {
+            let of = (Some(slot), run);
+            office(s, on, of, about.map(|w| w.id), |_| true, Pick::Card(slot), inner).key("office")
+        }
     });
     Some(
         col()
@@ -543,7 +603,7 @@ fn strip(s: &Screen, on: &Ground, (slot, run): (Slot, &Run), w: &Worker, wide: f
         .small()
         .on_press(move |s: &mut Screen, tx: &mut Tx| {
             s.visit(View::Dashboard, tx);
-            s.studio.dashboard.shows(slot, team, id);
+            s.studio.dashboard.shows(slot, team, Some(id));
         })
         .build();
     let head = row()
@@ -858,11 +918,12 @@ pub(super) fn stands(s: &mut Screen, slot: Option<Slot>, view: TeamView) {
     ready(s);
     if let Some(chat) = slot.and_then(|slot| s.shell.chat(slot)) {
         for run in chat.teams() {
-            s.crew.floors.entry(run.key()).or_default().step(run, 0., true);
+            let floor = s.crew.floors.entry((Some(chat.slot), run.key())).or_default();
+            floor.step(run, 0., true);
         }
     }
     if let Some((run, true)) = dashboard::shown(&s.studio.dashboard, None) {
-        s.crew.floors.entry(run.key()).or_default().step(run, 0., true);
+        s.crew.floors.entry((None, run.key())).or_default().step(run, 0., true);
     }
 }
 

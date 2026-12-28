@@ -612,11 +612,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .on_key_preview(Screen::follow_up_key);
         // The suggestion wraps inside the editor and stays out of its value until Tab.
         let area = if suggestion.is_some() {
-            area.description(if lang.english() {
-                "Tab to accept the suggestion, Escape to dismiss"
-            } else {
-                "กด Tab เพื่อใช้คำแนะนำ หรือ Esc เพื่อซ่อน"
-            })
+            area.description(s.follow_up_keys())
         } else {
             area
         };

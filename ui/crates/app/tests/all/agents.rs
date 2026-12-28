@@ -2567,11 +2567,12 @@ fn an_agent_that_leads_a_room_is_not_deleted_from_its_page() {
     assert!(w.says_it("เลือกคนตอบแทนในห้อง ห้อง r1 ก่อน"), "{:?}", w.texts());
     w.button("ลบเอเจนต์");
     assert!(brief(&w.did()).is_empty(), "somebody else has to answer there first");
-    assert!(!w.has_button("แก้ห้อง ห้อง r2"), "nobody else could");
-    w.button("แก้ห้อง ห้อง r1");
-    assert!(w.has("dialog", "แก้ห้อง"), "{:?}", w.texts());
+    assert!(!w.has_button("ตั้งค่าห้อง ห้อง r2"), "nobody else could");
+    w.button("ตั้งค่าห้อง ห้อง r1");
+    assert_eq!(w.rt.state.shell.open_room(), Some("r1"));
+    assert!(w.has("group", "ตั้งค่าห้อง"), "{:?}", w.texts());
     assert!(!w.says_it("ลบ Ann?"));
-    w.button(words::SAVE);
+    w.button("ให้ หัวหน้าทีม เป็นตัวหลัก");
     let saves = brief(&w.did());
     assert!(saves.contains(&"save room r1".to_string()), "{saves:?}");
 }

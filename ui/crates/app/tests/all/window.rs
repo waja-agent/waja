@@ -87,7 +87,7 @@ impl Host for Fake {
         self.replies.borrow_mut().push(format!("draft {number} {name} | {job}"));
         true
     }
-    fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, user: &str, answer: &str) -> bool {
+    fn follow_up(&mut self, _talk: window::Talk, _number: u64, _cwd: &str, user: &str, answer: &str) -> bool {
         if !self.predict.get() {
             return false;
         }
@@ -183,12 +183,12 @@ fn asks_terminals(effect: &Effect) -> bool {
 }
 
 pub struct Window {
-    replies: Rc<RefCell<Vec<String>>>,
+    pub replies: Rc<RefCell<Vec<String>>>,
     pub rt: Runtime<Screen>,
     heard: Rc<RefCell<Vec<Effect>>>,
     runs: Rc<Cell<&'static str>>,
     tried: Rc<Cell<usize>>,
-    predict: Rc<Cell<bool>>,
+    pub predict: Rc<Cell<bool>>,
     /// Whether the system asks the user when the app wants to notify.
     pub notifies: Rc<Cell<bool>>,
     /// Whether apps can be connected there.
@@ -5660,7 +5660,7 @@ fn follow_up_is_contextual_and_tab_accepts_it_without_sending() {
     assert_eq!(*w.replies.borrow(), ["follow-up หาเพลง EDM 2027 | เจอคลิป EDM สามคลิป"]);
     let number = w.chat().items.number(w.chat().items.len() - 1);
     w.types("draft entered while waiting");
-    w.rt.update(|s, _| s.follow_up_received(slot, number, Some("เปิดคลิป EDM ลำดับแรก".into())));
+    w.rt.update(|s, _| s.follow_up_received(window::Talk::Chat(slot), number, Some("เปิดคลิป EDM ลำดับแรก".into())));
     w.settle();
     assert_eq!(w.rt.state.shell.draft(Some(slot)), "draft entered while waiting");
     assert!(!w.rt.accessibility_json().to_string().contains("เปิดคลิป EDM ลำดับแรก"));
@@ -5709,7 +5709,7 @@ fn long_follow_up_wraps_in_the_empty_editor_and_escape_restores_the_prompt() {
     let single_line = height(&w);
     let number = w.chat().items.number(w.chat().items.len() - 1);
     let suggestion = "ช่วยเปรียบเทียบยอดขายของทั้งสามสาขาในเดือนนี้กับเดือนที่แล้ว แล้วทำตารางสรุปเป็นเปอร์เซ็นต์ให้หน่อย";
-    w.rt.update(|s, _| s.follow_up_received(slot, number, Some(suggestion.into())));
+    w.rt.update(|s, _| s.follow_up_received(window::Talk::Chat(slot), number, Some(suggestion.into())));
     w.settle();
     assert!(height(&w) > single_line);
     w.rt.click("message");

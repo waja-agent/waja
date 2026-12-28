@@ -74,6 +74,11 @@ pub enum Sure {
     DeleteRoom {
         id: String,
     },
+    /// That an agent leaves a room in which it has something to do.
+    TakeOut {
+        room: String,
+        agent: String,
+    },
     /// That a skill goes.
     DeleteSkill {
         name: String,
@@ -108,6 +113,7 @@ impl Sure {
             Sure::ResetAgent { .. } => &["reset-agent"],
             Sure::DisconnectApp { .. } => &["disconnect-app"],
             Sure::DeleteRoom { .. } => &["delete-room"],
+            Sure::TakeOut { .. } => &["take-out"],
             Sure::DeleteSkill { .. } => &["delete-skill"],
             Sure::Leave(_) => &["throw-away"],
             Sure::Replace(_) => &["replace-words"],
@@ -121,7 +127,8 @@ impl Sure {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
             Sure::Background(_) | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
             Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } => None,
-            Sure::DisconnectApp { .. } | Sure::DeleteSkill { .. } | Sure::DeleteRoom { .. } => None,
+            Sure::DisconnectApp { .. } | Sure::DeleteSkill { .. } => None,
+            Sure::DeleteRoom { .. } | Sure::TakeOut { .. } => None,
         }
     }
 }
@@ -158,6 +165,10 @@ impl Screen {
             Sure::DeleteAgent { id } | Sure::ResetAgent { id } => self.shell.agent(id).is_some(),
             Sure::DisconnectApp { id } => self.shell.app(id).is_some_and(|app| app.state != AppState::Off),
             Sure::DeleteRoom { id } => self.shell.room(id).is_some_and(|room| !room.goes),
+            Sure::TakeOut { room, agent } => self
+                .shell
+                .room(room)
+                .is_some_and(|room| room.item.agents.contains(agent)),
             Sure::DeleteSkill { .. } => self.sees_skill_form(),
             Sure::Background(asks) => asks.holds(self.shell.tie()),
             _ => sure.chat().is_none_or(|id| self.knows(id)),
@@ -302,6 +313,7 @@ impl Screen {
             Some(Sure::ResetAgent { id }) => self.does_to_agent(id, AgentOrder::Reset, tx),
             Some(Sure::DisconnectApp { id }) => self.disconnects(id, tx),
             Some(Sure::DeleteRoom { id }) => self.act(Action::DeleteRoom { room: id }, tx),
+            Some(Sure::TakeOut { room, agent }) => self.takes_out_now(room, agent, tx),
             Some(Sure::DeleteSkill { name }) => self.deletes_skill(name, tx),
             Some(Sure::Leave(go)) => self.throw_away(go, tx),
             Some(Sure::Replace(with)) => self.replace_words(with, tx),
@@ -532,6 +544,15 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 lang.text("ลบห้อง"),
             )
         }
+        Sure::TakeOut { agent, .. } => (
+            format!("{}?", lang.takes_out(&s.agent_called(agent))),
+            [
+                Some(lang.text("งานที่เอเจนต์นี้ทำอยู่ในห้องจะหยุด")),
+                Some(lang.text("เธรดของเอเจนต์นี้ในห้องหยุดด้วย")),
+            ],
+            Kind::Danger,
+            lang.text("นำออก"),
+        ),
         Sure::DeleteSkill { name } => {
             let (title, copy, who) = s.skill_goes(name);
             goes = vec![copy];
@@ -617,7 +638,8 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                     .icon(&icons::ROOM)
                     .on_press(move |s: &mut Screen, tx: &mut Tx| {
                         s.sure = None;
-                        s.edit_room(&id, tx);
+                        s.open_room(&id, tx);
+                        s.opens_room_settings(false, tx);
                     });
                 Some(way.build().max_w_frac(1.))
             }))

@@ -3,6 +3,7 @@
 use waja_app::chat::Slot;
 use waja_app::port::{Incoming, RoomNews, RoomsIn, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Page, Stands, ThreadFrom};
+use waja_app::views::window::{Talk, TeamView};
 use waja_app::words;
 use waja_protocol::keeper::{Held, NewThread, ToKeeper};
 use waja_protocol::{
@@ -1432,17 +1433,254 @@ fn a_room_that_is_made_opens_and_one_that_is_not_says_why() {
     assert_eq!(w.rt.state.shell.open_room(), Some("n1"));
 }
 
+// ---- the settings beside a room ----
+
+const SETTINGS: &str = "ตั้งค่าห้อง";
+
+impl Window {
+    /// Whether the settings of the room are seen beside it.
+    fn sees_settings(&self) -> bool {
+        self.has("group", SETTINGS)
+    }
+
+    /// Those that are in the room, as the settings have them.
+    fn members(&self) -> Vec<String> {
+        let own = |e: &rune::ElementInfo| e.key.as_ref().is_some_and(|key| key.starts_with("member-of-room-"));
+        let all = self.all().into_iter().filter(own);
+        all.filter_map(|e| e.accessible_name).collect()
+    }
+
+    /// What is to be saved now, with the number of the question.
+    fn saves(&mut self) -> Option<(u64, RoomSave)> {
+        self.did().into_iter().find_map(|effect| match effect {
+            Effect::Call {
+                call,
+                what: waja_app::port::Call::SaveRoom { id, save },
+                ..
+            } => {
+                assert_eq!(id.as_deref(), Some(ROOM));
+                Some((call, save))
+            }
+            _ => None,
+        })
+    }
+
+    /// `waja` has kept what it was told, and says so.
+    fn keeps(&mut self, number: u64, save: &RoomSave) {
+        let item = RoomItem {
+            name: save.name.clone(),
+            agents: save.agents.clone(),
+            lead: Some(save.lead.clone()),
+            ..three()
+        };
+        self.answer(number, Ok(&told(&item, &[], false)));
+        self.settle();
+    }
+}
+
+#[test]
+fn the_settings_of_a_room_open_beside_it() {
+    let mut w = seen(&three(), &[]);
+    assert!(!w.sees_settings());
+    for way in ["เอเจนต์ในห้อง", "เพิ่มเอเจนต์", SETTINGS] {
+        w.button(way);
+        assert!(w.sees_settings(), "{way}");
+        assert!(w.has("textbox", "ข้อความถึงห้อง"), "the room is still there");
+        assert!(!w.has("dialog", "แก้ห้อง"));
+        assert_eq!(w.members(), ["แอน", "เบน", "นักแปล"]);
+        assert_eq!(w.has("group", "เอเจนต์ที่เพิ่มได้"), way == "เพิ่มเอเจนต์");
+        w.key(Key::Escape);
+        w.settle();
+        assert!(!w.sees_settings(), "{way}");
+    }
+    w.button("เมนูของห้อง");
+    w.press("menuitem", SETTINGS);
+    assert!(w.sees_settings());
+    // the same button closes them
+    w.button(SETTINGS);
+    assert!(!w.sees_settings());
+}
+
+/// What was opened last lies on top, and what lay below it is there again.
+#[test]
+fn the_settings_and_a_thread_take_turns() {
+    let mut w = with_thread(WIDE);
+    w.button(SETTINGS);
+    w.act(Action::OpenThread { thread: THREAD.into() });
+    w.settle();
+    assert!(w.has("group", "เธรด") && !w.sees_settings());
+    w.button(SETTINGS);
+    assert!(w.sees_settings() && !w.has("group", "เธรด"));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(w.has("group", "เธรด") && !w.sees_settings());
+}
+
+#[test]
+fn a_member_is_added_led_and_taken_out_there() {
+    let mut w = seen(&three(), &[]);
+    let mut all = cast();
+    all.push(named("dan", "แดน"));
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(all)));
+    w.button("เพิ่มเอเจนต์");
+    w.did();
+    assert!(w.rt.find("adds-ann").is_none(), "she is there already");
+    w.button("แดน");
+    let (number, save) = w.saves().expect("it is saved at once");
+    assert_eq!(save.agents, ["ann", "ben", "t1", "dan"]);
+    assert_eq!((save.name.as_str(), save.lead.as_str()), ("ห้อง r1", "ann"));
+    assert_eq!(w.members().len(), 4, "it is seen before it is kept");
+    w.keeps(number, &save);
+
+    w.button("ให้ เบน เป็นตัวหลัก");
+    let (number, save) = w.saves().unwrap();
+    assert_eq!((save.agents.len(), save.lead.as_str()), (4, "ben"));
+    w.keeps(number, &save);
+    assert!(!w.has_button("ให้ เบน เป็นตัวหลัก"), "he is it");
+
+    // whoever answers goes: the first one of the others answers then
+    w.button("นำ เบน ออกจากห้อง");
+    let (number, save) = w.saves().unwrap();
+    assert_eq!(save.agents, ["ann", "t1", "dan"]);
+    assert_eq!(save.lead, "ann");
+    w.keeps(number, &save);
+    for name in ["แดน", "นักแปล"] {
+        w.button(&format!("นำ {name} ออกจากห้อง"));
+        let (number, save) = w.saves().unwrap();
+        w.keeps(number, &save);
+    }
+    assert_eq!(w.members(), ["แอน"]);
+    assert!(!w.has_button("นำ แอน ออกจากห้อง"), "somebody has to be there");
+}
+
+#[test]
+fn a_ninth_member_cannot_be_added() {
+    let ids: Vec<String> = (1..=8).map(|n| format!("a{n}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut w = seen(&room(ROOM, &ids), &[]);
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(nine())));
+    w.button("เพิ่มเอเจนต์");
+    w.did();
+    let ninth = w.rt.find_by_role("button", "ตัวที่ 9").unwrap();
+    assert!(ninth.disabled, "the room is full");
+    assert!(w.says_it("ห้องมีได้ไม่เกิน 8 ตัว"), "{:?}", w.texts());
+    assert!(w.saves().is_none());
+}
+
+/// What it does ends with that.
+#[test]
+fn a_member_at_work_is_taken_out_after_a_question() {
+    let mut w = seen(&three(), &[]);
+    w.rooms(RoomNews::Now(vec![now(vec![works("ben")])]));
+    w.button(SETTINGS);
+    w.did();
+    w.button("นำ เบน ออกจากห้อง");
+    assert!(w.saves().is_none());
+    assert!(w.has("alertdialog", "นำ เบน ออกจากห้อง?"), "{:?}", w.texts());
+    assert!(w.says_it("งานที่เอเจนต์นี้ทำอยู่ในห้องจะหยุด"));
+    w.wait(1.0);
+    w.button("นำออก");
+    let (_, save) = w.saves().unwrap();
+    assert_eq!(save.agents, ["ann", "t1"]);
+}
+
+/// The answer to the first change comes after the second one was made.
+#[test]
+fn two_quick_changes_are_both_kept() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.button("ให้ เบน เป็นตัวหลัก");
+    let (first, save) = w.saves().unwrap();
+    w.button("นำ นักแปล ออกจากห้อง");
+    assert!(w.saves().is_none(), "one after the other");
+    assert_eq!(w.members(), ["แอน", "เบน"]);
+    w.keeps(first, &save);
+    let (second, save) = w.saves().expect("the second one is not lost");
+    assert_eq!(
+        (save.agents.clone(), save.lead.as_str()),
+        (vec!["ann".into(), "ben".into()], "ben")
+    );
+    w.keeps(second, &save);
+    assert_eq!(w.members(), ["แอน", "เบน"]);
+    assert!(w.saves().is_none());
+}
+
+#[test]
+fn the_name_is_kept_when_the_keyboard_leaves_it() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.fills("ชื่อห้อง", "ยอดขาย");
+    assert!(w.saves().is_none(), "not while it is typed");
+    w.press("textbox", "ข้อความถึงห้อง");
+    let (number, save) = w.saves().unwrap();
+    assert_eq!(save.name, "ยอดขาย");
+    w.keeps(number, &save);
+    // Enter does it as well, and the same name is no change
+    w.fills("ชื่อห้อง", "ยอดขายธันวา");
+    w.key(Key::Enter);
+    let (number, save) = w.saves().unwrap();
+    assert_eq!(save.name, "ยอดขายธันวา");
+    w.keeps(number, &save);
+    w.press("textbox", "ข้อความถึงห้อง");
+    assert!(w.saves().is_none());
+}
+
+#[test]
+fn a_name_that_is_not_kept_stays_in_the_field_with_why() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.fills("ชื่อห้อง", " ");
+    w.key(Key::Enter);
+    assert!(w.saves().is_none());
+    assert!(w.says_it("ห้องต้องมีชื่อ"), "{:?}", w.texts());
+    w.fills("ชื่อห้อง", "ยอดขาย");
+    assert!(!w.says_it("ห้องต้องมีชื่อ"));
+    w.key(Key::Enter);
+    let (number, _) = w.saves().unwrap();
+    w.answer(number, Err("The disk is full"));
+    w.settle();
+    assert!(w.says_it("The disk is full"), "{:?}", w.texts());
+    let tree = w.rt.accessibility_json().to_string();
+    assert!(tree.contains("ยอดขาย"), "what was typed is still there");
+    w.key(Key::Enter);
+    assert_eq!(w.saves().unwrap().1.name, "ยอดขาย", "it can be tried again");
+}
+
+#[test]
+fn a_narrow_window_shows_the_settings_alone_with_a_way_back() {
+    let mut w = seen_at((720., 780.), &three(), &[]);
+    w.button(SETTINGS);
+    assert!(w.sees_settings());
+    assert!(!w.has("textbox", "ข้อความถึงห้อง"));
+    w.button("กลับไปที่ห้อง");
+    assert!(!w.sees_settings());
+    assert!(w.has("textbox", "ข้อความถึงห้อง"));
+}
+
 /// The chats of a room work in its folder, so that stays.
 #[test]
-fn a_room_is_changed_where_it_is() {
+fn the_settings_show_the_folder_and_can_delete_the_room() {
     let mut w = seen(&three(), &[]);
-    w.button("แก้ห้อง");
-    assert_eq!(checked(&mut w, Role::CheckBox), ["แอน", "เบน", "นักแปล"]);
+    w.button(SETTINGS);
     assert!(!w.has_button(words::CHOOSE_FOLDER));
-    w.press("checkbox", "แอน");
-    assert_eq!(checked(&mut w, Role::RadioButton), ["เบน"], "somebody answers");
-    w.button(words::SAVE);
-    assert!(brief(&w.did()).contains(&"save room r1".to_string()));
+    assert!(w.says_it("เปลี่ยนโฟลเดอร์ของห้องที่สร้างแล้วไม่ได้"));
+    w.button("ลบห้อง");
+    assert!(w.has("alertdialog", "ลบห้อง ห้อง r1?"));
+}
+
+#[test]
+fn a_member_leads_to_its_page() {
+    let mut w = seen(&three(), &[]);
+    w.button(SETTINGS);
+    w.did();
+    w.button("เบน");
+    assert!(brief(&w.did()).contains(&"query agent ben".to_string()));
+    assert!(!w.sees_settings());
 }
 
 #[test]
@@ -1591,7 +1829,7 @@ fn the_rooms_are_in_the_list_beside_the_page() {
 fn a_narrow_window_has_the_whole_room() {
     let lines = [line(1, "", &["ann"], "ทำ"), line(2, "ann", &[], "เสร็จ")];
     let mut w = seen_at((720., 780.), &three(), &lines);
-    for button in ["แก้ห้อง", "เมนูของห้อง", "ถึง แอน"] {
+    for button in [SETTINGS, "เมนูของห้อง", "ถึง แอน"] {
         let place =
             w.rt.find_by_role("button", button)
                 .unwrap_or_else(|e| panic!("{e}"))
@@ -2216,4 +2454,199 @@ fn the_team_of_a_thread_leads_back_to_it() {
     assert!(w.says_it("หักคืน") && !w.says_it("ถามคนเดิมได้ 3 ครั้งต่องาน"));
     w.button("กลับแชท");
     assert!(w.shown() == chat && w.has("textbox", REPLY));
+}
+
+// ---- what could be written next ----
+
+/// The room is quiet, and an agent has just answered the user there.
+fn answered(w: &mut Window) {
+    w.predict.set(true);
+    for line in [
+        line(1, "", &["ann"], "เทียบยอดกับเป้า"),
+        line(2, "ann", &[], "ต่ำกว่าเป้า 3 สาขา"),
+    ] {
+        let room = ROOM.into();
+        w.rooms(RoomNews::Line { room, line });
+    }
+}
+
+const NEXT: &str = "ขอรายชื่อ 3 สาขานั้น";
+
+fn hint(w: &Window) -> String {
+    let tree = w.rt.accessibility_json().to_string();
+    let hints = [NEXT, words::MESSAGE_HINT_BUSY, "ส่งถึงห้อง พิมพ์ @ เพื่อเลือกคนรับ"];
+    let is = |hint: &&str| tree.contains(&format!(r#""placeholder":"{hint}""#));
+    hints.into_iter().find(is).unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_follow_up_in_a_room_is_accepted_with_tab_and_not_sent() {
+    let mut w = seen(&three(), &[]);
+    answered(&mut w);
+    assert_eq!(*w.replies.borrow(), ["follow-up เทียบยอดกับเป้า | ต่ำกว่าเป้า 3 สาขา"]);
+    w.rt.update(|s, _| s.follow_up_received(Talk::Room(ROOM.into()), 2, Some(NEXT.into())));
+    w.settle();
+    assert_eq!((hint(&w).as_str(), w.written().as_str()), (NEXT, ""));
+    w.did();
+    w.rt.click(FIELD);
+    w.key(Key::Enter);
+    assert!(w.ordered().is_empty(), "it is no message until it is taken");
+    w.key(Key::Tab);
+    assert_eq!(w.written(), NEXT);
+    assert!(w.ordered().is_empty());
+    w.key(Key::Enter);
+    assert_eq!(w.ordered().len(), 1);
+    assert_eq!(w.replies.borrow().len(), 1, "it is asked once for an answer");
+}
+
+#[test]
+fn a_follow_up_in_a_room_goes_with_escape_and_with_the_next_line() {
+    let mut w = seen(&three(), &[]);
+    answered(&mut w);
+    let suggests = |w: &mut Window| {
+        w.rt.update(|s, _| s.follow_up_received(Talk::Room(ROOM.into()), 2, Some(NEXT.into())));
+        w.settle();
+    };
+    suggests(&mut w);
+    w.rt.click(FIELD);
+    w.key(Key::Escape);
+    w.settle();
+    assert_ne!(hint(&w), NEXT);
+    suggests(&mut w);
+    assert_ne!(hint(&w), NEXT, "it was not asked for again");
+
+    let mut w = seen(&three(), &[]);
+    answered(&mut w);
+    let line = line(3, "", &["ben"], "แล้วเดือนก่อนล่ะ");
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line,
+    });
+    suggests(&mut w);
+    assert_ne!(hint(&w), NEXT, "it was about an older answer");
+}
+
+/// It costs a question to the model, and it would be in the way.
+#[test]
+fn no_follow_up_while_a_room_works_or_failed() {
+    let asked = |lines: Vec<BoardLine>, agents: Vec<AgentNow>, draft: &str| {
+        let mut w = seen(&three(), &[]);
+        w.act(Action::TypeInRoom {
+            room: ROOM.into(),
+            text: draft.into(),
+        });
+        w.rooms(RoomNews::Now(vec![now(agents)]));
+        w.predict.set(true);
+        for line in lines {
+            w.rooms(RoomNews::Line {
+                room: ROOM.into(),
+                line,
+            });
+        }
+        w.replies.borrow().len()
+    };
+    let own = || line(1, "", &["ann"], "ดูให้หน่อย");
+    let good = || line(2, "ann", &[], "ได้แล้ว");
+    assert_eq!(asked(vec![own(), good()], vec![], ""), 1);
+    assert_eq!(asked(vec![own(), good()], vec![works("ben")], ""), 0);
+    assert_eq!(asked(vec![own(), good()], vec![], "กำลังพิมพ์"), 0);
+    let failed = BoardLine {
+        end: Some(LineEnd::Failed),
+        ..good()
+    };
+    assert_eq!(asked(vec![own(), failed], vec![], ""), 0);
+    let to_ben = line(2, "ann", &["ben"], "ตอบเบน");
+    assert_eq!(asked(vec![own(), to_ben], vec![], ""), 0, "it is not for the user");
+}
+
+#[test]
+fn a_busy_room_takes_a_follow_up() {
+    let mut w = seen(&three(), &[]);
+    assert_eq!(hint(&w), "ส่งถึงห้อง พิมพ์ @ เพื่อเลือกคนรับ");
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert_eq!(hint(&w), words::MESSAGE_HINT_BUSY);
+}
+
+// ---- the teams of those in the room ----
+
+/// Another worker beside the one of [`TEAM`].
+fn second() -> String {
+    TEAM.replace(r#""id":3"#, r#""id":4"#)
+        .replace("developer", "checker")
+        .replace("นักพัฒนา", "ผู้ตรวจสอบ")
+        .replace("เขียนตัวกรอง", "ตรวจตัวเลข")
+}
+
+fn two_hired() -> String {
+    format!("{TEAM}\n{}", second())
+}
+
+const TEAM_DONE: &str = r#"{"step":{"id":3,"state":"ok","output":"ครบ"}}
+    {"step":{"id":4,"state":"ok","output":"ถูกต้อง"}}
+    {"done":{}}"#;
+
+/// The offices that are drawn, by where they begin.
+fn offices(w: &Window) -> Vec<f32> {
+    let all = w.rt.find_all_by_role("group", "สำนักงานของทีม");
+    all.iter().map(|office| office.rect[1]).collect()
+}
+
+#[test]
+fn the_team_of_a_member_stands_in_the_room() {
+    let mut w = seen(&three(), &[line(1, "", &["ann"], "เทียบยอด")]);
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    let ann = w.member_works(7, "ann", TEAM);
+    w.settle();
+    assert!(offices(&w).is_empty(), "one worker is no team");
+    w.says(ann, &second());
+    w.settle();
+    assert_eq!(offices(&w).len(), 1, "{:?}", w.texts());
+    assert!(w.says_it("ทีมกำลังทำงาน 2 ตัว"));
+    let [x, y] = stands(&w, "นักพัฒนา · เตรียมงาน");
+    assert!((0. ..2000.).contains(&x) && (200. ..1129.).contains(&y), "{x} {y}");
+    // somebody else has one too
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann"), works("ben")])]));
+    w.member_works(8, "ben", &two_hired());
+    w.settle();
+    w.rt.update(|_, tx| tx.scroll_into_view("now-ben"));
+    w.settle();
+    assert_eq!(w.rt.find_all_by_role("group", "ทีมเอเจนต์").len(), 2, "{:?}", w.texts());
+}
+
+#[test]
+fn a_team_that_is_done_stands_below_its_answer() {
+    let mut w = seen(&three(), &[line(1, "", &["ann"], "เทียบยอด")]);
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    let ann = w.member_works(7, "ann", &two_hired());
+    w.says(ann, TEAM_DONE);
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(2, "ann", &[], "ยอดตรงทุกสาขา"),
+    });
+    w.rooms(RoomNews::Now(vec![]));
+    assert!(w.says_it("ทีมทำงานจบแล้ว 2 ตัว"), "{:?}", w.texts());
+    let answer = w.place("ยอดตรงทุกสาขา");
+    assert!(offices(&w)[0] > answer[1], "it is below the answer");
+    // the next turn has no team, and the one before is not shown as its own
+    w.says(ann, TURN);
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(3, "", &["ann"], "ขอบคุณ"),
+    });
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert!(offices(&w).is_empty(), "{:?}", w.texts());
+}
+
+#[test]
+fn as_a_list_a_team_is_one_line_that_leads_to_the_dashboard() {
+    let mut w = seen(&three(), &[line(1, "", &["ben"], "อ่านรายงาน")]);
+    w.rt.update(|s, _| *s = std::mem::take(s).with_team(TeamView::Rows));
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann"), works("ben")])]));
+    w.member_works(7, "ann", TEAM);
+    w.member_works(8, "ben", &two_hired().replace("เขียนตัวกรอง", "อ่านรายงาน"));
+    w.settle();
+    assert!(offices(&w).is_empty());
+    w.button("ทีมกำลังทำงาน 2 ตัว");
+    assert!(w.has("heading", "Swarm Dashboard"));
+    assert!(w.says_it("อ่านรายงาน"), "it is about the team of ben: {:?}", w.texts());
 }

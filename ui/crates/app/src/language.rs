@@ -369,7 +369,23 @@ impl Language {
             }
             words::THREAD_NEEDS_SETUP => "Finish the setup of Waja first. Then start the thread again.",
             "สร้างห้อง" => "New room",
-            "แก้ห้อง" => "Edit room",
+            "ตั้งค่าห้อง" => "Room settings",
+            "เอเจนต์ในห้อง" => "Agents in the room",
+            "สมาชิก" => "Members",
+            "เพิ่มสมาชิก" => "Add member",
+            "ตัวหลักของห้อง" => "Lead",
+            "เอเจนต์ที่เพิ่มได้" => "Agents you can add",
+            "เอเจนต์ทุกตัวอยู่ในห้องนี้แล้ว" => {
+                "All of your agents are in this room"
+            }
+            "ห้องมีได้ไม่เกิน 8 ตัว" => "A room has 8 agents at most",
+            "งานที่เอเจนต์นี้ทำอยู่ในห้องจะหยุด" => {
+                "What this agent does in the room stops"
+            }
+            "เธรดของเอเจนต์นี้ในห้องหยุดด้วย" => {
+                "Its threads in the room stop too"
+            }
+            "นำออก" => "Remove",
             "ลบห้อง" => "Delete room",
             "หยุดห้อง" => "Stop room",
             "กำลังลบห้อง" => "Deleting the room",
@@ -1575,8 +1591,21 @@ impl Language {
     }
     pub fn changes_room(self, name: &str) -> String {
         match self.english() {
-            true => format!("Edit room {name}"),
-            false => format!("แก้ห้อง {name}"),
+            true => format!("Settings of room {name}"),
+            false => format!("ตั้งค่าห้อง {name}"),
+        }
+    }
+    /// That an agent answers when nobody is called.
+    pub fn lets_lead(self, name: &str) -> String {
+        match self.english() {
+            true => format!("Make {name} the lead"),
+            false => format!("ให้ {name} เป็นตัวหลัก"),
+        }
+    }
+    pub fn takes_out(self, name: &str) -> String {
+        match self.english() {
+            true => format!("Remove {name} from the room"),
+            false => format!("นำ {name} ออกจากห้อง"),
         }
     }
     /// The way into a thread, and how that stands.

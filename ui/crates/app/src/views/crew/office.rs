@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 
 use rune::{Beat, Color, Curve, Easing, El, Image, ImageCache, PixelsWrap, Sequence, Spring, col, el, row, text};
 
-use super::{Crew, Ground, Pick, Screen, Worker, doing, glyph, says, tr};
+use super::{Crew, Ground, Pick, Screen, Slot, Worker, doing, glyph, says, tr};
 use crate::{
     floor::{Area, Floor, Pose, Seen},
     look,
@@ -334,11 +334,11 @@ pub(in crate::views) fn high(wide: f32) -> f32 {
     (HIGH * wide.max(LEAST) / WIDE).round()
 }
 
-/// The room with everyone in it, as wide as its card. Those that are not `meant` are pale.
+/// The room with everyone in it, as wide as its card. The team is `of` a chat, or an example. Those that are not `meant` are pale.
 pub(in crate::views) fn office(
     s: &Screen,
     on: &Ground,
-    run: &Run,
+    (of, run): (Option<Slot>, &Run),
     picked: Option<u64>,
     meant: impl Fn(&Worker) -> bool,
     pick: Pick,
@@ -346,7 +346,7 @@ pub(in crate::views) fn office(
 ) -> El {
     let (crew, team) = (&s.crew, run.key());
     let nobody = Floor::default();
-    let floor = crew.floors.get(&team).unwrap_or(&nobody);
+    let floor = crew.floors.get(&(of, team)).unwrap_or(&nobody);
     let held = crew.pictures.held(on.kit.dark);
     let drawn = crew.pictures.whole(&held);
     let room = wide.max(LEAST);

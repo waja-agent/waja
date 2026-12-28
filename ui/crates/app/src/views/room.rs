@@ -1,18 +1,19 @@
 //! The page of a room: who is in it, what was said there, what goes on, and the field for the user.
 //!
-//! [`board`] draws the lines, [`mention`] the names that can be called, and [`form`] makes a room and
-//! changes it. [`thread`] is what stands beside a room or a chat, and [`begin`] the form for a new one.
+//! [`board`] draws the lines, [`mention`] the names that can be called, [`form`] makes a room and
+//! [`settings`] changes it. [`thread`] is what stands beside a room or a chat, and [`begin`] the form for a new one.
 
 pub(super) mod begin;
 mod board;
 mod form;
 mod mention;
+pub(super) mod settings;
 pub(super) mod thread;
 
 pub(super) use board::told;
 pub(super) use form::form_of;
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune::{El, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{MenuItem, Placement, TextArea, TextAreaMetrics};
 
 use super::composer::{self, Menu, toggle};
@@ -51,6 +52,7 @@ pub(super) struct Room {
     edit: TextEdit,
     names: mention::Names,
     forms: form::Forms,
+    settings: settings::Settings,
     begin: begin::Begin,
 }
 
@@ -145,6 +147,19 @@ impl Screen {
         self.names_typed();
         let room = self.room.of.clone();
         self.act(Action::TypeInRoom { room, text }, tx);
+    }
+
+    /// Puts this into the empty field.
+    pub(super) fn writes_in_room(&mut self, text: &str, tx: &mut Tx) {
+        let edit = self.room_edit();
+        edit.set_caret(edit.text.len());
+        edit.insert(text);
+        self.typed_in_room(tx);
+    }
+
+    /// The keys that the list of the names wants, or what is suggested.
+    fn room_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        self.names_key(event, tx) || self.follow_up_key(event, tx)
     }
 
     fn says_in_room(&mut self, tx: &mut Tx) {
@@ -285,12 +300,10 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
             .child(rune::icon(&icons::FOLDER, 16.).color(on.icon_mute()).a11y_hidden())
             .child(line(name, on.mute).truncate_fade().shrink().a11y_hidden())
     });
-    let id = item.id.clone();
-    let own = id.clone();
     let add = parts::button(on, Kind::Plain, lang.text("เพิ่มเอเจนต์"))
         .ghost()
         .round(&icons::NEW)
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.edit_room(&own, tx))
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(true, tx))
         .build();
     let faces = item.agents.iter().take(FACES).enumerate().map(|(n, id)| {
         // a gap round each has the ground of the page
@@ -303,8 +316,8 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
     });
     let faces = row()
         .role("button")
-        .label(lang.text("แก้ห้อง"))
-        .help(lang.text("แก้ห้อง"))
+        .label(lang.text("เอเจนต์ในห้อง"))
+        .help(lang.text("เอเจนต์ในห้อง"))
         .focusable(true)
         .tab_always(true)
         .h(28.)
@@ -315,7 +328,7 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
         .focus_ring(2., -2., on.focus())
         .hover(on.hover())
         .press(on.press())
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.edit_room(&id, tx))
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(false, tx))
         .child(row().items_center().children(faces))
         .description(lang.agents_there(item.agents.len()))
         .child(line(item.agents.len().to_string(), on.mute).a11y_hidden());
@@ -329,6 +342,12 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
         .open(open)
         .trigger(more)
         .build_trigger(&on.kit);
+    let settings = parts::button(on, Kind::Plain, lang.text("ตั้งค่าห้อง"))
+        .ghost()
+        .round(&icons::SPLIT)
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.toggles_room_settings(tx))
+        .build()
+        .expanded(s.sees_settings());
     row()
         .key("head")
         .w_full()
@@ -354,6 +373,7 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), i
         .child(faces)
         .child(add)
         .child(more)
+        .child(settings)
 }
 
 const MORE: &str = "room-menu";
@@ -365,7 +385,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let lang = on.lang;
     match s.studio.composer {
         Some(Menu::Room) => {
-            let (edits, goes) = (room.item.id.clone(), room.item.id.clone());
+            let goes = room.item.id.clone();
             rune_kit::Menu::new(MORE)
                 .open(true)
                 .label(lang.text("เมนูของห้อง"))
@@ -373,9 +393,9 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .min_width(200.)
                 .on_close(|s: &mut Screen| s.studio.composer = None)
                 .item(
-                    MenuItem::new(lang.text("แก้ห้อง"))
-                        .lead(parts::icon(&icons::RENAME, on.ink))
-                        .on_select_tx(move |s: &mut Screen, tx: &mut Tx| s.edit_room(&edits, tx)),
+                    MenuItem::new(lang.text("ตั้งค่าห้อง"))
+                        .lead(parts::icon(&icons::SLIDERS, on.ink))
+                        .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.opens_room_settings(false, tx)),
                 )
                 .separator()
                 .item(
@@ -479,21 +499,32 @@ fn field(s: &Screen, look: &Look, room: &RoomView, high: f32, wide: f32) -> El {
     }
     let names = s.names_here();
     let active = names.as_ref().map(mention::Called::active);
+    let works = room.now.is_some_and(|now| !now.agents.is_empty());
+    let suggestion = s.follow_up_text();
+    let hint = match suggestion {
+        Some(suggestion) => suggestion,
+        None if works => lang.text(words::MESSAGE_HINT_BUSY),
+        None => lang.text("ส่งถึงห้อง พิมพ์ @ เพื่อเลือกคนรับ"),
+    };
     let (area, empty) = s.room_text(|edit| {
         let area = TextArea::new(edit)
             .label(lang.text("ข้อความถึงห้อง"))
-            .placeholder(lang.text("ส่งถึงห้อง พิมพ์ @ เพื่อเลือกคนรับ"))
+            .placeholder(hint)
             .on_edit(Screen::room_edit)
             .on_change(Screen::typed_in_room)
             .on_submit(Screen::says_in_room)
-            .on_key_preview(Screen::names_key);
+            .on_key_preview(Screen::room_key);
+        // what is suggested stays out of the text until Tab
+        let area = match suggestion {
+            Some(_) => area.description(s.follow_up_keys()),
+            None => area,
+        };
         (editor(on, area, high), edit.text.trim().is_empty())
     });
     let area = match active {
         Some(active) => area.active_descendant(active),
         None => area,
     };
-    let works = room.now.is_some_and(|now| !now.agents.is_empty());
     let send = if works && empty {
         let id = room.item.id.clone();
         parts::plate(on, true, lang.text("หยุดห้อง"), &icons::STOP)

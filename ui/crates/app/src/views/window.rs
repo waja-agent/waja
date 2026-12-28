@@ -12,6 +12,7 @@ use waja_protocol::FromWaja;
 use super::agents::Go;
 pub use super::crew::TeamView;
 use super::dashboard::Stage;
+pub use super::follow_up::Talk;
 use super::island::{IslandScreen, Shown};
 pub use super::panel::viewer::Unread;
 use super::parts;
@@ -216,7 +217,7 @@ pub trait Host: Any {
     fn save_text(&self, _text: &str, _dest: &std::path::Path) -> bool {
         false
     }
-    fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, _user: &str, _answer: &str) -> bool {
+    fn follow_up(&mut self, _talk: Talk, _number: u64, _cwd: &str, _user: &str, _answer: &str) -> bool {
         false
     }
     /// Asks the model for a name of the chat. It comes back with [`Screen::title_received`], or never.
@@ -396,6 +397,17 @@ pub const SCENES: &[Scene] = &[
     ("window-room-asks", scenes::rooms::asks),
     ("window-room-rests", scenes::rooms::rests),
     ("window-room-new", scenes::rooms::new),
+    ("window-room-settings", scenes::rooms::settings),
+    ("window-room-settings-720", scenes::rooms::settings),
+    ("window-room-settings-360", scenes::rooms::settings),
+    ("window-room-follow-up", scenes::rooms::follow_up),
+    ("window-room-team", |s| scenes::rooms::team_there(s, TeamView::Office)),
+    ("window-room-team-monitor", |s| {
+        scenes::rooms::team_there(s, TeamView::Monitor)
+    }),
+    ("window-room-team-list", |s| {
+        scenes::rooms::team_there(s, TeamView::Rows)
+    }),
     ("window-room-thread", scenes::rooms::thread_beside),
     ("window-room-thread-720", scenes::rooms::thread_beside),
     ("window-room-thread-new", scenes::rooms::thread_new),
@@ -780,6 +792,7 @@ impl Screen {
         self.background_goes_on();
         self.schedules_go_on(tx);
         self.room_form_goes_on(tx);
+        self.room_settings_go_on(tx);
         self.thread_form_goes_on(tx);
         let other_room = self.shell.open_room() != room.as_deref();
         if self.shell.page() != page || self.shell.shown() != shown || other_room {
@@ -1311,6 +1324,10 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == rune::Key::Escape && s.studio.panes.full {
         s.studio.panes.full = false;
         s.back_to_field(tx);
+        return true;
+    }
+    if event.key == rune::Key::Escape && s.panel_here() == Some(super::panel::Tab::Room) {
+        s.closes_room_settings(tx);
         return true;
     }
     if event.key == rune::Key::Escape && s.panel_here().is_some() {

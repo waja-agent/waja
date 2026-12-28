@@ -56,9 +56,9 @@ pub(super) struct Options {
 }
 
 impl Options {
-    /// Tells of this worker, whatever else goes on.
-    pub(super) fn shows(&mut self, chat: Slot, team: u64, id: u64) {
-        (self.chat, self.team, self.selected) = (Some(chat), Some(team), Some(id));
+    /// Tells of this team, or of a worker in it, whatever else goes on.
+    pub(super) fn shows(&mut self, chat: Slot, team: u64, id: Option<u64>) {
+        (self.chat, self.team, self.selected) = (Some(chat), Some(team), id);
     }
 
     pub(super) fn select(&mut self, id: u64) {
@@ -276,6 +276,8 @@ struct Team<'a> {
     s: &'a Screen,
     on: &'a Ground,
     run: &'a Run,
+    /// The chat whose team it is. That of the sample is nobody's.
+    of: Option<Slot>,
     sample: bool,
     times: Times<'a>,
 }
@@ -355,6 +357,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         s,
         on,
         run,
+        of: chat.map(|chat| chat.slot).filter(|_| !sample),
         sample,
         times: Times::of(run, now),
     };
@@ -664,7 +667,7 @@ fn office(
             22.,
         )
     };
-    let office = crew::office(team.s, on, run, about, meant, Pick::Dashboard, room);
+    let office = crew::office(team.s, on, (team.of, run), about, meant, Pick::Dashboard, room);
     let office = col().w_full().items_center().child(office.w(room));
     let line = el().w_full().h(1.).fill(on.border());
     let below = col().w_full().px(IN).pt(6.).gap(4.).child(crew::facts(on, run));

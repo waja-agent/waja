@@ -672,7 +672,7 @@ impl Host for Glass {
         let path = media::file(path, root, true)?;
         Some(self.images.file_scaled(path, 1200., 2.))
     }
-    fn follow_up(&mut self, slot: waja_app::chat::Slot, number: u64, cwd: &str, user: &str, answer: &str) -> bool {
+    fn follow_up(&mut self, talk: window::Talk, number: u64, cwd: &str, user: &str, answer: &str) -> bool {
         let Some(port) = &self.pair_port else { return false };
         let app = self.app.clone();
         port.follow_up(
@@ -684,7 +684,7 @@ impl Host for Glass {
                     .ok()
                     .and_then(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
                     .and_then(|value| value["suggestion"].as_str().map(str::to_owned));
-                app.update(move |s, _| s.follow_up_received(slot, number, suggestion));
+                app.update(move |s, _| s.follow_up_received(talk, number, suggestion));
             }),
         )
     }

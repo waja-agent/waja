@@ -1,9 +1,9 @@
-//! The form in which a room is made or changed: its name, the folder it works in, who is in it, and who answers
-//! when nobody is called.
+//! The form in which a room is made: its name, the folder it works in, who is in it, and who answers when
+//! nobody is called. Once it is there, [`super::settings`] changes it.
 
 use rune::{Color, El, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row};
 use rune_kit::{Dialog, ScrollBar, TextInput};
-use waja_protocol::{RoomItem, RoomSave};
+use waja_protocol::RoomSave;
 
 use crate::card::tilde;
 use crate::look::{self, Ground};
@@ -18,22 +18,19 @@ const DIALOG: &str = "room-form";
 const NAME: &str = "room-name";
 const PEOPLE: &str = "room-people";
 /// So many agents a room can have, and so many characters its name, as for `waja`.
-const MOST: usize = 8;
-const LENGTH: usize = 80;
+pub(super) const MOST: usize = 8;
+pub(super) const LENGTH: usize = 80;
 
-/// The forms that the user has begun, one of which may be open.
+/// The form that the user has begun.
 #[derive(Default)]
 pub(super) struct Forms {
     open: bool,
-    /// The last one is the one that was open last.
-    all: Vec<Form>,
+    form: Option<Form>,
     /// Whether what is in it is on its way.
     sent: bool,
 }
 
 struct Form {
-    /// The room that is changed. A new one has none.
-    id: Option<String>,
     name: TextEdit,
     folder: String,
     agents: Vec<String>,
@@ -54,11 +51,11 @@ enum Part {
 
 impl Forms {
     fn form(&self) -> Option<&Form> {
-        self.all.last().filter(|_| self.open)
+        self.form.as_ref().filter(|_| self.open)
     }
 
     fn form_mut(&mut self) -> Option<&mut Form> {
-        self.all.last_mut().filter(|_| self.open)
+        self.form.as_mut().filter(|_| self.open)
     }
 
     pub fn is_open(&self) -> bool {
@@ -71,9 +68,8 @@ impl Forms {
 }
 
 impl Form {
-    fn new(id: Option<String>, began: RoomSave) -> Form {
+    fn new(began: RoomSave) -> Form {
         Form {
-            id,
             name: TextEdit::new(&began.name),
             folder: began.folder.clone(),
             agents: began.agents.clone(),
@@ -121,41 +117,20 @@ impl Form {
     }
 }
 
-fn kept(item: &RoomItem) -> RoomSave {
-    RoomSave {
-        name: item.name.clone(),
-        folder: item.folder.clone(),
-        agents: item.agents.clone(),
-        lead: item.lead.clone().unwrap_or_default(),
-    }
-}
-
 impl Screen {
-    pub(in crate::views) fn new_room(&mut self, tx: &mut Tx) {
-        let began = RoomSave {
-            name: String::new(),
-            folder: self.shell.settings().folder.clone(),
-            agents: vec![],
-            lead: String::new(),
-        };
-        self.shows_room_form(None, began, tx);
-    }
-
-    pub(in crate::views) fn edit_room(&mut self, id: &str, tx: &mut Tx) {
-        let Some(began) = self.shell.room(id).map(|room| kept(room.item)) else {
-            return;
-        };
-        self.shows_room_form(Some(id.to_owned()), began, tx);
-    }
-
     /// What was typed before stands there again.
-    fn shows_room_form(&mut self, id: Option<String>, began: RoomSave, tx: &mut Tx) {
+    pub(in crate::views) fn new_room(&mut self, tx: &mut Tx) {
         self.studio.composer = None;
+        let folder = self.shell.settings().folder.clone();
         let forms = &mut self.room.forms;
-        let at = forms.all.iter().position(|form| form.id == id);
-        let form = at.map(|at| forms.all.remove(at));
-        let form = form.filter(|form| form.holds() != form.began);
-        forms.all.push(form.unwrap_or_else(|| Form::new(id, began)));
+        if forms.form.as_ref().is_none_or(|form| form.holds() == form.began) {
+            forms.form = Some(Form::new(RoomSave {
+                name: String::new(),
+                folder,
+                agents: vec![],
+                lead: String::new(),
+            }));
+        }
         forms.open = true;
         self.act(Action::LoadAgents, tx); // there may be new ones
         tx.focus_when_shown(NAME, false);
@@ -183,18 +158,13 @@ impl Screen {
             }
             return;
         }
-        let (id, save) = (form.id.clone(), form.holds());
+        let save = form.holds();
         self.room.forms.sent = true;
-        self.act(Action::SaveRoom { id, save }, tx);
+        self.act(Action::SaveRoom { id: None, save }, tx);
     }
 
     /// Something has happened: the room may be saved by now, or refused.
     pub(in crate::views) fn room_form_goes_on(&mut self, tx: &mut Tx) {
-        let there = |id: &String| self.shell.room(id).is_some();
-        let forms = &mut self.room.forms;
-        let last = forms.all.last().map(|form| form.id.clone());
-        forms.all.retain(|form| form.id.as_ref().is_none_or(there));
-        forms.open &= forms.all.last().map(|form| form.id.clone()) == last;
         if !self.room.forms.sent || self.shell.saving_room() {
             return;
         }
@@ -203,17 +173,17 @@ impl Screen {
         if let Some(why) = self.shell.take_unsaved_room() {
             let why = parts::honest(lang.text(&why));
             tx.announce(why.clone(), LiveRegion::Assertive);
-            match self.room.forms.all.last_mut() {
+            match &mut self.room.forms.form {
                 Some(form) if self.room.forms.open => form.why = Some(why),
                 _ => self.note = Some(why),
             }
             return;
         }
-        let made = self.room.forms.all.pop();
+        self.room.forms.form = None;
         self.room.forms.open = false;
-        match (made, self.shell.saved_room().map(str::to_owned)) {
-            (Some(Form { id: None, .. }), Some(room)) => self.open_room(&room, tx),
-            _ => self.back_to_field(tx),
+        match self.shell.saved_room().map(str::to_owned) {
+            Some(room) => self.open_room(&room, tx),
+            None => self.back_to_field(tx),
         }
     }
 }
@@ -226,7 +196,7 @@ pub(in crate::views) fn form_of(s: &mut Screen, name: &str, folder: &str, agents
         agents: agents.iter().map(|id| (*id).to_owned()).collect(),
         lead: lead.into(),
     };
-    s.room.forms.all = vec![Form::new(None, began)];
+    s.room.forms.form = Some(Form::new(began));
     s.room.forms.open = true;
 }
 
@@ -274,17 +244,11 @@ pub(super) fn one(s: &Screen, on: &Ground, id: &str, role: &'static str, is: boo
         .press(on.press())
 }
 
-/// Those that can be in the room: the ones that the user sees, and those that are in it already.
-fn offered(s: &Screen, form: &Form) -> Vec<String> {
+/// Those that can be in a room: the ones that the user sees.
+pub(super) fn offered(s: &Screen) -> Vec<String> {
     let all = s.shell.agents().unwrap_or_default().iter();
     let fit = all.filter(|agent| agent.broken.is_none() && !agent.hidden);
-    let mut ids: Vec<String> = fit.map(|agent| agent.id.clone()).collect();
-    for id in form.began.agents.iter().chain(&form.agents) {
-        if !ids.contains(id) {
-            ids.push(id.clone());
-        }
-    }
-    ids
+    fit.map(|agent| agent.id.clone()).collect()
 }
 
 pub(in crate::views) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
@@ -312,37 +276,32 @@ pub(in crate::views) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             }
         })
         .on_submit(|s: &mut Screen, tx: &mut Tx| s.saves_room(tx));
-    let choose = form.id.is_none().then(|| {
-        parts::button(on, Kind::Plain, lang.text(words::CHOOSE_FOLDER))
-            .small()
-            .off(busy)
-            .on_press(move |_: &mut Screen, tx: &mut Tx| {
-                folder_dialog(lang, tx, |s: &mut Screen, path, _| {
-                    if let Some(form) = s.room.forms.form_mut() {
-                        form.folder = path;
-                    }
-                });
-            })
-            .build()
-    });
+    let choose = parts::button(on, Kind::Plain, lang.text(words::CHOOSE_FOLDER))
+        .small()
+        .off(busy)
+        .on_press(move |_: &mut Screen, tx: &mut Tx| {
+            folder_dialog(lang, tx, |s: &mut Screen, path, _| {
+                if let Some(form) = s.room.forms.form_mut() {
+                    form.folder = path;
+                }
+            });
+        })
+        .build();
     let folder = parts::folder_text(on, "room-folder", &tilde(&form.folder, &s.home));
-    let folder = part()
-        .child(label(words::FOLDER))
-        .child(
-            row()
-                .w_full()
-                .gap(10.)
-                .items_center()
-                .child(folder.grow(1.).w(0.))
-                .children(choose),
-        )
-        .children(
-            form.id
-                .is_some()
-                .then(|| lines(lang.text("เปลี่ยนโฟลเดอร์ของห้องที่สร้างแล้วไม่ได้"), on.mute)),
-        );
+    let folder = part().child(label(words::FOLDER)).child(
+        row()
+            .w_full()
+            .gap(10.)
+            .items_center()
+            .child(folder.grow(1.).w(0.))
+            .child(choose),
+    );
     let full = form.agents.len() >= MOST;
-    let all = offered(s, form).into_iter().map(|id| {
+    let mut all = offered(s);
+    let gone = form.agents.iter().filter(|id| !all.contains(id)).cloned();
+    let gone: Vec<String> = gone.collect(); // picked before it was hidden, so it can be taken out again
+    all.extend(gone);
+    let all = all.into_iter().map(|id| {
         let is = form.agents.contains(&id);
         one(s, on, &id, "checkbox", is, busy || (full && !is)).on_press(move |s: &mut Screen| {
             if let Some(form) = s.room.forms.form_mut() {
@@ -407,17 +366,7 @@ pub(in crate::views) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             .child(parts::icon(&icons::WARNING, on.bad))
             .child(lines(why, on.ink).wrap_anywhere().selectable(true).grow(1.).w(0.))
     });
-    let title = if form.id.is_some() {
-        "แก้ห้อง"
-    } else {
-        "สร้างห้อง"
-    };
-    let does = if form.id.is_some() {
-        words::SAVE
-    } else {
-        "สร้างห้อง"
-    };
-    let save = parts::button(on, Kind::First, lang.text(does))
+    let save = parts::button(on, Kind::First, lang.text("สร้างห้อง"))
         .off(busy)
         .on_press(|s: &mut Screen, tx: &mut Tx| s.saves_room(tx))
         .build()
@@ -451,7 +400,7 @@ pub(in crate::views) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         );
     // a dialog keeps its presses and its keys to itself
     let body = still::hears_keys::<Screen>(still::hears::<Screen>(body));
-    Dialog::new(DIALOG, lang.text(title).to_owned())
+    Dialog::new(DIALOG, lang.text("สร้างห้อง").to_owned())
         .open(true)
         .fit()
         .width(480.)

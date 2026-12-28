@@ -34,6 +34,8 @@ waja {
     COMPACT "compact" r#"<path d="M5 5v11a3 3 0 0 0 3 3h2M19 19V8a3 3 0 0 0-3-3h-2M9 10h6M9 14h4"/><circle cx="5" cy="4" r="1.1"/><circle cx="19" cy="20" r="1.1"/>"#;
     THREAD "thread" r#"<path d="M5 4v7a4 4 0 0 0 4 4h11M15.500 10.500 20 15l-4.500 4.500"/>"#;
     ROOM "room" r#"<path d="M9.5 3.5 7 20.5M17 3.5l-2.5 17M4 8.5h16.5M3.5 15.5H20"/>"#;
+    /// Who answers in a room when nobody is called.
+    LEAD "lead" r#"<path d="M3.5 7.500 8 11l4-6.500 4 6.500 4.500-3.500-1.500 9H5zM5 20h14"/>"#;
     BOT "bot" r#"<rect x="4" y="7" width="16" height="13" rx="4"/><path d="M2 12v4M22 12v4M12 4v3M9 12v1M15 12v1M10 16h4"/><circle cx="12" cy="3" r="1.5"/>"#;
     PALETTE "palette" r#"<path d="M20 13c4-4-1-11-8-11a10 10 0 0 0 0 20c4 0-2-5 1-7 2-1 5 1 7-2Z"/><circle cx="7" cy="11" r="1"/><circle cx="11" cy="7" r="1"/><circle cx="16" cy="8" r="1"/>"#;
     MIC "mic" r#"<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>"#;
