@@ -13,7 +13,7 @@
 
 ## ข้อมูลที่เก็บและวิธีสร้าง
 
-- `ui/scripts/bundle.sh` สร้างแอปพร้อม `Contents/Helpers/waja` และ `Contents/Helpers/waja-speech` ตรวจ SHA-256 ของไลบรารี sherpa-onnx ก่อนแตกไฟล์และเซ็นด้วย `WAJA_SIGN` เมื่อระบุ ดู [วิธีสร้าง](../README.md#mac-app)
+- `ui/scripts/bundle.sh` สร้างแอปพร้อม `Contents/Helpers/waja` และ `Contents/Helpers/waja-speech` ตรวจ SHA-256 ของไลบรารี sherpa-onnx ก่อนแตกไฟล์และเซ็นด้วย `WAJA_SIGN` เมื่อระบุ ดู [วิธีสร้าง](app.md)
 - โมเดลแยกอยู่ที่ `~/Library/Application Support/Waja/Models/lomasub` ตรวจ SHA-256 ทีละไฟล์ก่อนใช้งาน ไฟล์ดาวน์โหลดที่ค้างอยู่มีนามสกุล .part และโหลดต่อได้ ดูแหล่งที่มาและค่าอ้างอิงใน [models.rs](../ui/apps/desktop/src/models.rs)
 - `voice.json` ในโฟลเดอร์ Waja เก็บการตั้งค่า คำใบ้ และตัวนับครั้งที่ส่งกับครั้งที่แก้ก่อนส่ง แชทเก็บข้อความที่ส่งแล้วตามปกติ
 - `waja-speech` ทำงานครั้งละหนึ่งการพูดและจบหลังส่งผลหรือยกเลิก ปิดเมื่อ stdin ขาดการเชื่อมต่อ ไม่มีไมค์เปิดรอระหว่างครั้ง ส่งกลับเฉพาะสถานะ ระดับเสียง เวลา และข้อความผ่าน JSON ทีละบรรทัด เสียงไมค์อยู่ในหน่วยความจำของตัวช่วย
